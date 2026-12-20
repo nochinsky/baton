@@ -7,7 +7,8 @@ answer questions you can't answer yourself.
 ## The rule that matters
 
 - **baton's own config is yours to edit**: `config.toml` in baton's config directory (the
-  first line of `baton doctor` shows the path). Back it up first (`config.toml.bak`).
+  first line of `baton doctor` shows the path). Back it up first to a new, dated name, never
+  over an earlier backup: `cp -n config.toml config.toml.bak-$(date +%Y%m%d-%H%M%S)`.
 - **Another CLI's own config is not**: `~/.codex/`, `~/.vibe/`, `~/.config/opencode/`,
   `~/.claude/`, `~/.gemini/`. Those can run code (hooks, MCP servers, credential commands).
   Show the user the exact change and get a yes before writing it. Never touch their
