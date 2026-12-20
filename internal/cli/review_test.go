@@ -686,3 +686,42 @@ func TestPreamblesForbidDelegation(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeOKRE(t *testing.T) {
+	for report, want := range map[string]bool{"OK": true, "ok.": true, "Done: OK\nSTATUS: done": true,
+		"look at this": false, "broken": false, "took 3s": false} {
+		if got := probeOKRE.MatchString(report); got != want {
+			t.Errorf("probeOKRE(%q) = %v, want %v", report, got, want)
+		}
+	}
+}
+
+// TestStrayArgumentsAreUsageErrors: explore, write and challenge take only flags; a
+// trailing word is a usage error instead of being silently dropped.
+func TestStrayArgumentsAreUsageErrors(t *testing.T) {
+	setup(t)
+	task := filepath.Join(t.TempDir(), "T.md")
+	writeFile(t, task, "# T\n")
+	for _, args := range [][]string{
+		{"explore", "--task", task, "junk"},
+		{"write", "--task", task, "--repo", t.TempDir(), "junk"},
+		{"challenge", "--task", task, "junk"},
+	} {
+		_, stderr, code := runMain(t, args...)
+		if code != 2 || !strings.Contains(stderr, `unexpected argument "junk"`) {
+			t.Errorf("%v: code %d, stderr %s", args, code, stderr)
+		}
+	}
+}
+
+// TestReviewChangesNoCommits: review --changes in a repo with no commits says so.
+func TestReviewChangesNoCommits(t *testing.T) {
+	setup(t)
+	repo := t.TempDir()
+	gitCmd(t, repo, "init", "-q")
+	writeFile(t, filepath.Join(repo, "a.txt"), "x\n")
+	_, stderr, code := runMain(t, "review", "--changes", "--repo", repo)
+	if code == 0 || !strings.Contains(stderr, "has no commits yet") {
+		t.Errorf("code %d, stderr %s", code, stderr)
+	}
+}

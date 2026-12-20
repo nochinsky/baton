@@ -72,6 +72,9 @@ func cmdChallenge(cfg config.Config, args []string) error {
 	if err := flags(fs, args); err != nil {
 		return err
 	}
+	if fs.NArg() > 0 {
+		return usageError{fmt.Sprintf("unexpected argument %q: this command takes only flags", fs.Arg(0))}
+	}
 	if b.task == "" {
 		return usageError{"challenge needs --task PLAN.md"}
 	}

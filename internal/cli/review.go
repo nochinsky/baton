@@ -344,6 +344,9 @@ func reviewChanges(cfg config.Config, repoArg, base, taskFlag, by string) (*run.
 	if err != nil {
 		return nil, "", err
 	}
+	if !worktree.HasCommits(dir) {
+		return nil, "", fmt.Errorf("%s has no commits yet; review --changes compares against a commit", dir)
+	}
 	if base == "" {
 		base = "HEAD"
 	}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -121,6 +122,9 @@ func doctorWorker(line func(bool, string), w config.Worker) {
 // the run's id slug "probe".
 const probeTask = "# Probe\n\nReply with the word OK and nothing else.\n"
 
+// probeOKRE is the probe's pass: OK as a word of its own ("look" or "broken" don't count).
+var probeOKRE = regexp.MustCompile(`(?i)\bok\b`)
+
 // probeResult is one worker's probe outcome, printed as the probe finishes.
 type probeResult struct {
 	ok  bool
@@ -204,7 +208,7 @@ func probeWorker(w config.Worker) probeResult {
 		return fail("probe %s (%s): %v", w.Name, id, err)
 	}
 	statusOK := res.Status == types.StatusDone || res.Status == types.StatusUnknown
-	if err == nil && statusOK && strings.Contains(strings.ToLower(report), "ok") {
+	if err == nil && statusOK && probeOKRE.MatchString(report) {
 		return probeResult{true, fmt.Sprintf("probe %s: %ds", w.Name, seconds)}
 	}
 	// FAIL: the status, then the error or the start of the report, first line, at most

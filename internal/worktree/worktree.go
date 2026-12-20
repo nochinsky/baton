@@ -461,12 +461,14 @@ func diffBetweenPaths(dir, from, to string, paths []string) ([]byte, error) {
 // detection off (--no-renames): a file renamed to an innocent-looking name still shows
 // under its old name, so the review's secret path filter can exclude it.
 func filesBetween(dir, from, to string) ([]string, error) {
-	out, err := gitOut(dir, "diff", "--no-renames", "--name-only", from, to)
+	// -z: raw paths, NUL-separated; without it git C-quotes a name with non-ASCII bytes,
+	// tabs or quotes ("caf\303\251.txt"), which then matches no file as a pathspec.
+	out, err := gitOut(dir, "diff", "--no-renames", "--name-only", "-z", from, to)
 	if err != nil {
 		return nil, err
 	}
 	files := []string{}
-	for _, f := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	for _, f := range strings.Split(string(out), "\x00") {
 		if f != "" {
 			files = append(files, f)
 		}

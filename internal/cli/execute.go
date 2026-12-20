@@ -383,6 +383,9 @@ func cmdExplore(cfg config.Config, args []string) error {
 	if err := flags(fs, args); err != nil {
 		return err
 	}
+	if fs.NArg() > 0 {
+		return usageError{fmt.Sprintf("unexpected argument %q: this command takes only flags", fs.Arg(0))}
+	}
 	if b.task == "" {
 		return usageError{"explore needs --task SPEC.md"}
 	}
@@ -496,6 +499,9 @@ func cmdWrite(cfg config.Config, args []string) error {
 	byFlag := fs.String("by", "", "reviewing worker for --review (default: the first with a different cli)")
 	if err := flags(fs, args); err != nil {
 		return err
+	}
+	if fs.NArg() > 0 {
+		return usageError{fmt.Sprintf("unexpected argument %q: this command takes only flags", fs.Arg(0))}
 	}
 	if b.task == "" {
 		return usageError{"write needs --task SPEC.md"}

@@ -741,3 +741,30 @@ func TestWorkingChange(t *testing.T) {
 		t.Errorf("clean repo diff: %q", d)
 	}
 }
+
+// TestChangeFilesNonASCII: a changed file with a non-ASCII name is listed by its real
+// name (git C-quotes it without -z), and a diff limited to it contains its change.
+func TestChangeFilesNonASCII(t *testing.T) {
+	repo := newRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "café.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := WorkingChange(repo, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := ch.Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0] != "café.txt" {
+		t.Fatalf("files: %q", files)
+	}
+	diff, err := ch.DiffPaths(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(diff), "+new") {
+		t.Errorf("diff limited to café.txt lacks its change:\n%s", diff)
+	}
+}
