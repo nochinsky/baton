@@ -365,8 +365,13 @@ func TestPrune(t *testing.T) {
 	if err := Save(&Record{ID: "oldgone", Mode: types.ModeWrite, Created: oldSecs, Worktree: filepath.Join(state, "gone")}); err != nil {
 		t.Fatal(err)
 	}
+	// an old write run that failed before its worktree was made (no worktree, no
+	// branch) → pruned
+	if err := Save(&Record{ID: "oldnotree", Mode: types.ModeWrite, Status: types.StatusFailed, Created: oldSecs}); err != nil {
+		t.Fatal(err)
+	}
 	Prune()
-	for _, id := range []string{"interrupted", "old", "oldgone"} {
+	for _, id := range []string{"interrupted", "old", "oldgone", "oldnotree"} {
 		if _, err := os.Stat(filepath.Join(runsDir(t), id)); !os.IsNotExist(err) {
 			t.Errorf("%s should be pruned", id)
 		}

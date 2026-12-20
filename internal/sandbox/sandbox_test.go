@@ -211,7 +211,8 @@ func TestDropped(t *testing.T) {
 		"DISPLAY":                       true, // no worker ever gets a display
 		"WAYLAND_DISPLAY":               true,
 		"XAUTHORITY":                    true,
-		"token":                         false, // the script's patterns are case-sensitive
+		"token":                         true, // case-insensitive: github_token is a secret too
+		"github_token":                  true,
 		"MYTOKENIZING":                  true,
 		"XDG_SESSION_TYPE":              false,
 		"VIBE_SESSION_LOGGING__ENABLED": false,

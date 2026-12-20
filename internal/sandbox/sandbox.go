@@ -32,6 +32,8 @@ var hiddenFiles = []string{
 // to the coordinator's own tooling, or would let the worker open a window on the
 // user's desktop, as vibe-readonly's case patterns did.
 func dropped(name string) bool {
+	// Case-insensitive: github_token is as secret as GITHUB_TOKEN.
+	name = strings.ToUpper(name)
 	if strings.HasPrefix(name, "CLAUDE") {
 		return true
 	}

@@ -214,7 +214,7 @@ func ClaimID(requested, task string) (string, error) {
 		return NewID(task)
 	}
 	if !ValidID(requested) {
-		return "", fmt.Errorf("--id must start with a letter, digit, '.' or '_' and contain only letters, digits, '.', '_' and '-' (at most 80 characters)")
+		return "", fmt.Errorf("--id must start with a letter, digit or '_', contain only letters, digits, '.', '_' and '-' (at most 80 characters), and not contain '..' or end in '.' or '.lock'")
 	}
 	dir, err := RunsDir()
 	if err != nil {
@@ -364,16 +364,17 @@ func Prune() {
 			continue
 		}
 		if r.Mode == types.ModeWrite {
-			if r.Worktree == "" {
-				continue
-			}
-			if _, err := os.Stat(r.Worktree); err == nil {
-				continue // the worktree still exists
+			// A write run that failed before its worktree was made has neither a
+			// worktree nor a branch: nothing to keep.
+			if r.Worktree != "" {
+				if _, err := os.Stat(r.Worktree); err == nil {
+					continue // the worktree still exists
+				}
 			}
 			// The worktree is gone: forget the run and delete its branch in the repo
 			// too, when the repo still exists, unless the user kept it on purpose
 			// (`baton clean --keep-branch` records "worktree": the branch is theirs now).
-			if r.Cleaned != "worktree" {
+			if r.Cleaned != "worktree" && r.Branch != "" {
 				deleteBranch(r.Repo, r.Branch)
 			}
 		}
