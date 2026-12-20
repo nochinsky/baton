@@ -231,3 +231,19 @@ func TestSpentClearedByALaterRound(t *testing.T) {
 		t.Errorf("a good round kept the earlier failure: spent %v, error %v", res["spent"], res["error"])
 	}
 }
+
+func TestCoolTimeAt(t *testing.T) {
+	now := time.Date(2026, 12, 20, 22, 0, 0, 0, time.Local)
+	for _, c := range []struct {
+		until time.Time
+		want  string
+	}{
+		{time.Date(2026, 12, 20, 22, 30, 0, 0, time.Local), "22:30"},
+		{time.Date(2026, 12, 21, 0, 0, 0, 0, time.Local), "Mon Dec 21 00:00"},
+		{time.Date(2026, 12, 27, 9, 5, 0, 0, time.Local), "Sun Dec 27 09:05"},
+	} {
+		if got := coolTimeAt(float64(c.until.Unix()), now); got != c.want {
+			t.Errorf("coolTimeAt(%v) = %q, want %q", c.until, got, c.want)
+		}
+	}
+}

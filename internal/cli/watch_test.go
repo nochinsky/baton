@@ -264,6 +264,17 @@ func TestWatchRecentRows(t *testing.T) {
 	at := watchTestTime
 	base := at.Unix()
 
+	t.Run("a review shows its verdict", func(t *testing.T) {
+		row := watchRecentRow(&run.Record{
+			ID: "1220-000001-review-of-x", Mode: types.ModeReview, Worker: "vibe",
+			Status: types.StatusUnknown, Verdict: types.VerdictShip, Seconds: 19,
+			Created: float64(base),
+		})
+		if !strings.Contains(row, "  ship  ") || strings.Contains(row, "unknown") {
+			t.Errorf("row: %q", row)
+		}
+	})
+
 	t.Run("newest first, at most 5", func(t *testing.T) {
 		state := setup(t)
 		ids := make([]string, 7)

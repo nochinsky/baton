@@ -119,11 +119,16 @@ func watchRunningRow(r *run.Record, now time.Time, runsDir string) string {
 
 // watchRecentRow is one RECENT row: id, mode, worker, the status text (with the
 // limit hit, if any), the running seconds, the finish time (Created + Seconds), and
-// for a failed run the first line of its error.
+// for a failed run the first line of its error. A review shows its verdict instead of
+// its status, as list does.
 func watchRecentRow(r *run.Record) string {
 	finish := unixFloat(r.Created).Add(time.Duration(r.Seconds) * time.Second)
+	status := run.StatusText(r.Status, r.Limit)
+	if r.Mode == types.ModeReview && r.Verdict != "" {
+		status = string(r.Verdict)
+	}
 	row := fitRow("", fmt.Sprintf("  %s  %s  %s  %s  %s  %s",
-		r.ID, r.Mode, r.Worker, run.StatusText(r.Status, r.Limit), formatSeconds(r.Seconds), finish.Format("15:04")))
+		r.ID, r.Mode, r.Worker, status, formatSeconds(r.Seconds), finish.Format("15:04")))
 	if r.Status == types.StatusFailed {
 		if line := firstLine(r.Error); line != "" {
 			return row + "\n" + fitRow("      ", line)

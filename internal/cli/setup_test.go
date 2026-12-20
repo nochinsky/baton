@@ -32,6 +32,22 @@ func setupConfigPath(configHome string) string {
 	return filepath.Join(configHome, "baton", "config.toml")
 }
 
+func TestSetupLeadName(t *testing.T) {
+	for _, c := range []struct {
+		clis []string
+		want string
+	}{
+		{[]string{"agy", "codex", "vibe"}, "codex"},
+		{[]string{"agy", "vibe"}, "vibe"},
+		{[]string{"agy"}, "agy"},
+		{[]string{"agy", "claude", "opencode"}, "claude"},
+	} {
+		if got := setupLeadName(c.clis); got != c.want {
+			t.Errorf("setupLeadName(%v) = %q, want %q", c.clis, got, c.want)
+		}
+	}
+}
+
 func TestSetup(t *testing.T) {
 	t.Run("writes one worker per CLI found on PATH", func(t *testing.T) {
 		configHome := setupSetup(t, "vibe", "claude")
@@ -58,6 +74,13 @@ func TestSetup(t *testing.T) {
 		}
 		if len(cfg.Workers) != 2 {
 			t.Fatalf("workers: %+v", cfg.Workers)
+		}
+		// cheap first (the default worker), and the lead is claude
+		if cfg.Workers[0].Name != "vibe" || cfg.Lead != "claude" {
+			t.Errorf("first worker %q, lead %q; want vibe, claude", cfg.Workers[0].Name, cfg.Lead)
+		}
+		if !strings.Contains(stdout, "lead: claude") {
+			t.Errorf("stdout lacks the lead:\n%s", stdout)
 		}
 		want := map[string]config.Worker{
 			"vibe":   {Name: "vibe", CLI: "vibe", Tier: "cheap", Parallel: 2},

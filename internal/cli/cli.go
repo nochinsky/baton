@@ -5,9 +5,9 @@
 //	baton guide                      print the lead's guide, for a lead started by hand
 //	baton guide setup                how the lead sets baton up (workers, lead, local models)
 //	baton setup
-//	baton explore --task SPEC.md [--to WORKER] [--dir DIR] [--add-dir DIR]... [budget flags]
-//	baton challenge --task PLAN.md [--dir DIR] [--to WORKER] [budget flags]
-//	baton write --task SPEC.md --repo REPO [--to WORKER] [--base REF] [--review] [budget flags]
+//	baton explore --task SPEC.md [--to WORKER|auto] [--dir DIR] [--add-dir DIR]... [budget flags]
+//	baton challenge --task PLAN.md [--dir DIR] [--to WORKER|auto] [budget flags]
+//	baton write --task SPEC.md --repo REPO [--to WORKER|auto] [--base REF] [--review] [budget flags]
 //	baton write --continue ID --task MORE.md [budget flags]
 //	baton review ID [--by WORKER]
 //	baton show ID | diff ID | apply ID [--keep] | clean ID [--keep-branch] | list
@@ -55,11 +55,11 @@ commands:
   guide setup              how the lead sets baton up: workers, the lead, local models, two
                            example setups
   setup                    find the agent CLIs on PATH and write config.toml with one worker per CLI found
-  explore --task SPEC.md [--to WORKER] [--dir DIR] [--add-dir DIR]... [budget flags]
+  explore --task SPEC.md [--to WORKER|auto] [--dir DIR] [--add-dir DIR]... [budget flags]
       read-only research or triage; prints the worker's report
-  challenge --task PLAN.md [--dir DIR] [--to WORKER] [budget flags]
+  challenge --task PLAN.md [--dir DIR] [--to WORKER|auto] [budget flags]
       a worker of another vendor pressure-tests a plan; read-only
-  write --task SPEC.md --repo REPO [--to WORKER] [--base REF] [--review] [--by WORKER] [budget flags]
+  write --task SPEC.md --repo REPO [--to WORKER|auto] [--base REF] [--review] [--by WORKER] [budget flags]
       implement in an isolated git worktree + branch baton/<worker>/<id>
   write --continue ID --task MORE.md [--review] [--by WORKER] [budget flags]
       follow-up round in the same worktree, with the same worker
@@ -291,7 +291,18 @@ func now() float64 { return float64(time.Now().UnixNano()) / 1e9 }
 // coolTime formats a cooldown's end (unix seconds) as a local wall-clock time, as the
 // cooldown notes print it.
 func coolTime(until float64) string {
-	return time.Unix(int64(until), 0).Local().Format("15:04")
+	return coolTimeAt(until, time.Now())
+}
+
+// coolTimeAt is coolTime relative to now: the time alone on now's day, the weekday and
+// date too on any other (a cooldown lasts up to 7 days).
+func coolTimeAt(until float64, now time.Time) string {
+	t := time.Unix(int64(until), 0).Local()
+	n := now.Local()
+	if t.Year() == n.Year() && t.YearDay() == n.YearDay() {
+		return t.Format("15:04")
+	}
+	return t.Format("Mon Jan 2 15:04")
 }
 
 // warnCooling prints the stderr note when name is cooling down; an explicit pick still

@@ -44,7 +44,9 @@ Codex (`codex`), opencode (`opencode`) or Antigravity (`agy`). `baton setup` wri
 with one worker per CLI it finds on PATH; edit it from there. Or start `baton` and ask your
 lead to set it up: it follows `baton guide setup` (finding your agents, asking what you pay
 for, testing every worker, and two example setups to start from). `--to` picks a worker (default:
-the first):
+the first); `--to auto` picks the cheapest tier with a worker that isn't out of quota, waits for
+a busy free worker rather than spending a scarce plan, and moves a read-only task on by itself
+when its worker runs out of quota mid-run:
 
 ```toml
 # ~/.config/baton/config.toml

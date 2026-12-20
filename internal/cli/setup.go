@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/nochinsky/baton/internal/adapter"
@@ -16,7 +17,8 @@ const setupParallel = 2
 
 // cmdSetup finds the known agent CLIs on PATH and writes config.toml (the file
 // config.Load reads) with one worker per CLI found, named after the CLI: tier cheap
-// for vibe, scarce for the others. An existing config file is never overwritten: it
+// for vibe, scarce for the others, cheap ones first, and the lead key set by
+// setupLeadOrder. An existing config file is never overwritten: it
 // prints the workers it would add that are not configured yet (by cli) and exits 1.
 // Main exempts setup from the config load, so a broken config cannot dead the command:
 // setup loads the config itself, and when the existing file cannot be parsed it says
@@ -38,6 +40,10 @@ func cmdSetup(args []string) error {
 	if len(found) == 0 {
 		return fmt.Errorf("no known agent CLIs found on PATH (looked for %s)", strings.Join(adapter.Names(), ", "))
 	}
+	// Cheap workers first: the first worker is what a run without --to gets.
+	sort.SliceStable(found, func(i, j int) bool {
+		return setupTier(found[i]) == "cheap" && setupTier(found[j]) != "cheap"
+	})
 	cfgDir, err := config.Dir()
 	if err != nil {
 		return err
@@ -95,6 +101,7 @@ func cmdSetup(args []string) error {
 	for _, cli := range found {
 		fmt.Printf("  %s\n", setupWorkerLine(cli))
 	}
+	fmt.Printf("lead: %s (plain `baton` starts it; change the lead key to pick another)\n", setupLeadName(found))
 	fmt.Println("Set each worker's model and tier in that file (a CLI on a local model is free)," +
 		" then run `baton doctor` to check it.")
 	return nil
@@ -111,6 +118,23 @@ func setupTier(cli string) string {
 		return "cheap"
 	}
 	return "scarce"
+}
+
+// setupLeadOrder is the order setup picks the lead in: the CLIs whose lead mode was
+// checked in a real session first, Antigravity's (not yet checked) last.
+var setupLeadOrder = []string{"claude", "codex", "opencode", "vibe", "agy"}
+
+// setupLeadName is the lead setup writes: the first of setupLeadOrder found, else the first
+// CLI found.
+func setupLeadName(clis []string) string {
+	for _, want := range setupLeadOrder {
+		for _, cli := range clis {
+			if cli == want {
+				return cli
+			}
+		}
+	}
+	return clis[0]
 }
 
 // setupConfigText is the config file `baton setup` writes: a comment block explaining
@@ -133,6 +157,7 @@ func setupConfigText(clis []string) string {
 	b.WriteString("# is free. This file was written by `baton setup`: one worker per CLI found on\n")
 	b.WriteString("# PATH, tier cheap for vibe and scarce for the others, parallel 2.\n")
 	b.WriteString("\n")
+	fmt.Fprintf(&b, "lead = %q\n\n", setupLeadName(clis))
 	for i, cli := range clis {
 		if i > 0 {
 			b.WriteString("\n")
