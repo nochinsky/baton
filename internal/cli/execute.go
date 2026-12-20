@@ -145,14 +145,22 @@ func runWorker(req runRequest) (string, error) {
 	if command == "" {
 		command = req.adapter.Name()
 	}
-	stderrLog := filepath.Join(d, fmt.Sprintf("stderr-%d.log", rnd))
 
 	// attempt runs the worker once, with its export in exportDir, and parses the outcome.
 	attempt := func(exportDir string) (attemptResult, error) {
 		var result attemptResult
+		// A round that failed after creating its export dir must not block the next
+		// attempt at the same round ("file exists"): start from a fresh dir.
+		if err := os.RemoveAll(exportDir); err != nil {
+			return result, err
+		}
 		if err := os.Mkdir(exportDir, 0o755); err != nil {
 			return result, err
 		}
+		// The attempt's own logs, named after its export dir like the stdout log:
+		// stderr-1.log for export-1, stderr-1-retry.log for export-1-retry.
+		suffix := strings.TrimPrefix(filepath.Base(exportDir), "export-")
+		stderrLog := filepath.Join(d, "stderr-"+suffix+".log")
 		adapterRun := adapter.Run{
 			PromptFile: promptFile,
 			Workdir:    req.workdir,
@@ -232,7 +240,6 @@ func runWorker(req runRequest) (string, error) {
 		}
 		result.stdout = out.String()
 		// The raw stdout, kept next to the export dir the attempt ran with.
-		suffix := strings.TrimPrefix(filepath.Base(exportDir), "export-")
 		if err := os.WriteFile(filepath.Join(d, "stdout-"+suffix+".log"), []byte(result.stdout), 0o644); err != nil {
 			return result, err
 		}
@@ -263,15 +270,14 @@ func runWorker(req runRequest) (string, error) {
 		running += final.seconds
 	}
 	// report.md holds the outcome's report (for claude the result field of its JSON
-	// stdout, not the raw stdout, which stdout-N.log keeps).
+	// stdout, not the raw stdout, which stdout-N.log keeps); report-<round>.md keeps
+	// every round's report, report.md the latest.
 	report := final.outcome.Report
 	if err := os.WriteFile(filepath.Join(d, "report.md"), []byte(report+"\n"), 0o644); err != nil {
 		return "", err
 	}
-	if rnd > 1 {
-		if err := os.WriteFile(filepath.Join(d, fmt.Sprintf("report-%d.md", rnd)), []byte(report+"\n"), 0o644); err != nil {
-			return "", err
-		}
+	if err := os.WriteFile(filepath.Join(d, fmt.Sprintf("report-%d.md", rnd)), []byte(report+"\n"), 0o644); err != nil {
+		return "", err
 	}
 	req.res.Rounds = rnd
 	req.res.Status = final.outcome.Status
@@ -286,6 +292,18 @@ func runWorker(req runRequest) (string, error) {
 		req.res.Error = final.outcome.Error
 	}
 	return report, nil
+}
+
+// failRun marks the run's record failed with err as its error and saves it, so a run
+// that failed before producing a report (sandbox setup, missing CLI, slot timeout)
+// still leaves a record that list and show explain. It returns err.
+func failRun(res *run.Record, err error) error {
+	res.Status = types.StatusFailed
+	res.Error = err.Error()
+	if serr := run.Save(res); serr != nil {
+		return fmt.Errorf("%w (also, saving the record failed: %v)", err, serr)
+	}
+	return err
 }
 
 // resolvePath makes path absolute and resolves symlinks, as Python's Path.resolve() did.
@@ -350,6 +368,12 @@ func cmdExplore(cfg config.Config, args []string) error {
 		Dir:     workdir,
 		Created: now(),
 	}
+	// The record exists from the moment the id is claimed, with no status yet: a run
+	// that is still going has a result.json, so Prune's "no result.json after a day"
+	// rule cannot delete it.
+	if err := run.Save(res); err != nil {
+		return err
+	}
 	if err := os.WriteFile(filepath.Join(run.RunsDir(), id, "task.md"), task, 0o644); err != nil {
 		return err
 	}
@@ -370,7 +394,7 @@ func cmdExplore(cfg config.Config, args []string) error {
 		addDirs: resolved,
 	})
 	if err != nil {
-		return err
+		return failRun(res, err)
 	}
 	if err := run.Save(res); err != nil {
 		return err
@@ -472,7 +496,7 @@ func cmdWrite(cfg config.Config, args []string) error {
 		mode: types.ModeWrite, budget: b,
 	})
 	if err != nil {
-		return err
+		return failRun(res, err)
 	}
 	return finishWrite(cfg, res, w.Name, report, *reviewFlag, *byFlag)
 }
@@ -525,10 +549,14 @@ func continueWrite(cfg config.Config, b *budget, id string, task []byte, review 
 		mode: types.ModeWrite, budget: *b,
 	})
 	if err != nil {
+		return failRun(res, err)
+	}
+	// The follow-up joins task.md only after the round finished cleanly — finishWrite
+	// committed, saved and reviewed it: a failed finish must not leave it behind, or
+	// a retry would find it already appended and add it again.
+	if err := finishWrite(cfg, res, w.Name, report, review, by); err != nil {
 		return err
 	}
-	// The follow-up joins task.md only now that the round ran: a failed round must not
-	// leave it behind, or a retry would find it already appended and add it again.
 	f, err := os.OpenFile(filepath.Join(d, "task.md"), os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
@@ -537,10 +565,7 @@ func continueWrite(cfg config.Config, b *budget, id string, task []byte, review 
 		f.Close()
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return finishWrite(cfg, res, w.Name, report, review, by)
+	return f.Close()
 }
 
 // finishWrite commits the worker's edits, saves the record, and prints the result, the

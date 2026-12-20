@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/nochinsky/baton/internal/adapter"
 	"github.com/nochinsky/baton/internal/config"
@@ -525,5 +527,66 @@ func TestWriteReviewNoReviewer(t *testing.T) {
 	}
 	if out := gitCmd(t, repo, "worktree", "list", "--porcelain"); strings.Count(out, "worktree ") != 1 {
 		t.Errorf("worktree created despite the missing reviewer:\n%s", out)
+	}
+}
+
+// TestLiveReviewHasRecord is robustness B item 6 for review: the review run saves an
+// initial result.json (no status yet) right after claiming the id, so a review that is
+// still running has a record.
+func TestLiveReviewHasRecord(t *testing.T) {
+	state, repo := setupReview(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Add a feature\nImplement it.\n")
+	if _, stderr, code := runMain(t, "write", "--task", task, "--repo", repo); code != 0 {
+		t.Fatalf("write: code %d, stderr %s", code, stderr)
+	}
+	authorID := runID(t, state)
+	// arm the blocking sandbox only now, so the write above ran normally
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enterOnce, releaseOnce sync.Once
+	releaseFn := func() { releaseOnce.Do(func() { close(release) }) }
+	old := sandboxCommand
+	sandboxCommand = func(workdir string, rw []string, needs adapter.Needs, argv []string) ([]string, []string, func(), error) {
+		enterOnce.Do(func() { close(entered) })
+		<-release
+		return argv, os.Environ(), func() {}, nil
+	}
+	t.Cleanup(func() { sandboxCommand = old; releaseFn() })
+	done := make(chan int, 1)
+	go func() {
+		_, _, code := runMain(t, "review", authorID)
+		done <- code
+	}()
+	select {
+	case <-entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the review never reached the sandbox")
+	}
+	// the review is claimed and under way: its record exists, with no status yet
+	var reviewID string
+	for _, id := range runIDs(t, state) {
+		if id != authorID {
+			reviewID = id
+		}
+	}
+	if reviewID == "" {
+		t.Fatal("no review run claimed")
+	}
+	res := loadResult(t, state, reviewID)
+	if res["mode"] != "review" || res["of"] != authorID {
+		t.Errorf("result: %v", res)
+	}
+	if _, ok := res["status"]; ok {
+		t.Errorf("the live review's record already has a status: %v", res)
+	}
+	releaseFn()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Errorf("review: code %d", code)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the review never finished")
 	}
 }

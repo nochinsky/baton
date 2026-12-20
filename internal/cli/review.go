@@ -195,6 +195,11 @@ func runReview(cfg config.Config, author *run.Record, by string) (*run.Record, s
 		Of:      author.ID,
 		Created: now(),
 	}
+	// As for explore: the record exists from the claim, with no status yet, so a
+	// review that is still going is never pruned.
+	if err := run.Save(res); err != nil {
+		return nil, "", err
+	}
 	if err := os.WriteFile(filepath.Join(run.RunsDir(), id, "task.md"), task, 0o644); err != nil {
 		return nil, "", err
 	}
@@ -204,7 +209,7 @@ func runReview(cfg config.Config, author *run.Record, by string) (*run.Record, s
 		mode: types.ModeReview,
 	})
 	if err != nil {
-		return nil, "", err
+		return nil, "", failRun(res, err)
 	}
 	res.Verdict = parseVerdict(report)
 	if err := run.Save(res); err != nil {

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -720,6 +721,291 @@ func TestApplyReportsCleanupFailure(t *testing.T) {
 	gitCmd(t, repo, "worktree", "unlock", wt)
 	if _, stderr, code := runMain(t, "clean", id); code != 0 {
 		t.Fatalf("clean after unlock: code %d, stderr %s", code, stderr)
+	}
+}
+
+// TestReportKeptPerRound is robustness B item 2: every round's report is kept as
+// report-<round>.md, round 1 included; report.md stays the latest.
+func TestReportKeptPerRound(t *testing.T) {
+	state := setup(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Explore\nWhat?\n")
+	if _, stderr, code := runMain(t, "explore", "--task", task, "--dir", t.TempDir()); code != 0 {
+		t.Fatalf("code %d, stderr %s", code, stderr)
+	}
+	id := runID(t, state)
+	d := filepath.Join(state, "baton", "runs", id)
+	latest, err := os.ReadFile(filepath.Join(d, "report.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	round1, err := os.ReadFile(filepath.Join(d, "report-1.md"))
+	if err != nil {
+		t.Fatalf("report-1.md: %v", err)
+	}
+	if string(round1) != string(latest) {
+		t.Errorf("report-1.md differs from report.md:\n%s\n---\n%s", round1, latest)
+	}
+}
+
+// TestAttemptStderrLogsKept is robustness B item 3: every attempt keeps its own stderr
+// log, named like its stdout log — stderr-1.log and stderr-1-retry.log — and the
+// adapter parses the attempt's own log (the retry still sees the first attempt's
+// keyring error as transient, from stderr-1.log).
+func TestAttemptStderrLogsKept(t *testing.T) {
+	state := setup(t)
+	old := retryWait
+	retryWait = time.Millisecond
+	t.Cleanup(func() { retryWait = old })
+	// the first attempt fails with the keyring timeout, the retry succeeds
+	t.Setenv("BATON_FAKE_TRANSIENT", "1")
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Explore\nWhat?\n")
+	if _, stderr, code := runMain(t, "explore", "--task", task, "--dir", t.TempDir()); code != 0 {
+		t.Fatalf("code %d, stderr %s", code, stderr)
+	}
+	id := runID(t, state)
+	d := filepath.Join(state, "baton", "runs", id)
+	first, err := os.ReadFile(filepath.Join(d, "stderr-1.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(first), "keyring") {
+		t.Errorf("stderr-1.log lacks the first attempt's keyring error:\n%s", first)
+	}
+	if _, err := os.Stat(filepath.Join(d, "stderr-1-retry.log")); err != nil {
+		t.Errorf("stderr-1-retry.log: %v", err)
+	}
+}
+
+// TestContinueAppendsAfterFinish is robustness B item 4: the follow-up joins task.md
+// only after finishWrite succeeded. A finish that fails (here: the review inside it)
+// leaves no follow-up behind, and a retry appends it exactly once.
+func TestContinueAppendsAfterFinish(t *testing.T) {
+	state, repo := setupReview(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Add a feature\nImplement it.\n")
+	if _, stderr, code := runMain(t, "write", "--task", task, "--repo", repo); code != 0 {
+		t.Fatalf("write: code %d, stderr %s", code, stderr)
+	}
+	id := runID(t, state)
+	more := filepath.Join(t.TempDir(), "MORE.md")
+	writeFile(t, more, "Also add tests.\n")
+	// the round itself runs, but the review inside finishWrite fails: the second
+	// sandbox command of the continue is broken
+	old := sandboxCommand
+	calls := 0
+	sandboxCommand = func(workdir string, rw []string, needs adapter.Needs, argv []string) ([]string, []string, func(), error) {
+		calls++
+		if calls > 1 {
+			return nil, nil, nil, errors.New("sandbox unavailable")
+		}
+		env := os.Environ()
+		for k, v := range needs.Env {
+			env = append(env, k+"="+v)
+		}
+		return argv, env, func() {}, nil
+	}
+	t.Cleanup(func() { sandboxCommand = old })
+	if _, stderr, code := runMain(t, "write", "--continue", id, "--task", more, "--review"); code == 0 {
+		t.Fatalf("expected the continue to fail at the review, stderr %s", stderr)
+	}
+	taskMD, err := os.ReadFile(filepath.Join(state, "baton", "runs", id, "task.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(taskMD), "Follow-up") {
+		t.Errorf("a failed finish left the follow-up in task.md:\n%s", taskMD)
+	}
+	// retry without the review: the next round runs and the follow-up lands exactly once
+	sandboxCommand = old
+	if _, stderr, code := runMain(t, "write", "--continue", id, "--task", more); code != 0 {
+		t.Fatalf("retry: code %d, stderr %s", code, stderr)
+	}
+	taskMD, err = os.ReadFile(filepath.Join(state, "baton", "runs", id, "task.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(taskMD), "Follow-up (round"); n != 1 {
+		t.Errorf("task.md has %d follow-ups, want 1:\n%s", n, taskMD)
+	}
+}
+
+// breakSandbox replaces the sandbox command with one that fails, as a sandbox setup
+// error would; runWorker then returns an error before the worker ever runs.
+func breakSandbox(t *testing.T) {
+	t.Helper()
+	old := sandboxCommand
+	sandboxCommand = func(workdir string, rw []string, needs adapter.Needs, argv []string) ([]string, []string, func(), error) {
+		return nil, nil, nil, errors.New("sandbox unavailable")
+	}
+	t.Cleanup(func() { sandboxCommand = old })
+}
+
+// TestFailedRunLeavesRecord is robustness B item 5: when runWorker returns an error,
+// the run's record is saved with status failed and the error set, for explore, write
+// and review alike, so list shows what happened.
+func TestFailedRunLeavesRecord(t *testing.T) {
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Add a feature\nImplement it.\n")
+
+	t.Run("explore", func(t *testing.T) {
+		state := setup(t)
+		breakSandbox(t)
+		if _, _, code := runMain(t, "explore", "--task", task, "--dir", t.TempDir()); code == 0 {
+			t.Fatal("expected the explore to fail")
+		}
+		id := runID(t, state)
+		res := loadResult(t, state, id)
+		errStr, _ := res["error"].(string)
+		if res["status"] != "failed" || !strings.Contains(errStr, "sandbox unavailable") {
+			t.Errorf("result: %v", res)
+		}
+		stdout, _, code := runMain(t, "list")
+		if code != 0 || !strings.Contains(stdout, id) || !strings.Contains(stdout, "failed") {
+			t.Errorf("list: code %d\n%s", code, stdout)
+		}
+	})
+
+	t.Run("write", func(t *testing.T) {
+		state := setup(t)
+		repo := newRepo(t)
+		breakSandbox(t)
+		if _, _, code := runMain(t, "write", "--task", task, "--repo", repo); code == 0 {
+			t.Fatal("expected the write to fail")
+		}
+		id := runID(t, state)
+		res := loadResult(t, state, id)
+		errStr, _ := res["error"].(string)
+		if res["status"] != "failed" || !strings.Contains(errStr, "sandbox unavailable") {
+			t.Errorf("result: %v", res)
+		}
+		// the worktree was created before the run failed, and the record says so
+		if res["worktree"] == nil {
+			t.Errorf("result lacks the worktree: %v", res)
+		}
+	})
+
+	t.Run("review", func(t *testing.T) {
+		state, repo := setupReview(t)
+		if _, stderr, code := runMain(t, "write", "--task", task, "--repo", repo); code != 0 {
+			t.Fatalf("write: code %d, stderr %s", code, stderr)
+		}
+		authorID := runID(t, state)
+		breakSandbox(t)
+		if _, _, code := runMain(t, "review", authorID); code == 0 {
+			t.Fatal("expected the review to fail")
+		}
+		var reviewID string
+		for _, id := range runIDs(t, state) {
+			if id != authorID {
+				reviewID = id
+			}
+		}
+		if reviewID == "" {
+			t.Fatal("no review run claimed")
+		}
+		res := loadResult(t, state, reviewID)
+		errStr, _ := res["error"].(string)
+		if res["status"] != "failed" || !strings.Contains(errStr, "sandbox unavailable") {
+			t.Errorf("result: %v", res)
+		}
+	})
+}
+
+// TestLiveRunHasRecord is robustness B item 6: explore saves an initial result.json
+// (no status yet) right after claiming the id, so a run that is still going has a
+// record — and Prune's "no result.json after a day" rule cannot delete it.
+func TestLiveRunHasRecord(t *testing.T) {
+	state := setup(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enterOnce, releaseOnce sync.Once
+	releaseFn := func() { releaseOnce.Do(func() { close(release) }) }
+	old := sandboxCommand
+	sandboxCommand = func(workdir string, rw []string, needs adapter.Needs, argv []string) ([]string, []string, func(), error) {
+		enterOnce.Do(func() { close(entered) })
+		<-release
+		return argv, os.Environ(), func() {}, nil
+	}
+	t.Cleanup(func() { sandboxCommand = old; releaseFn() })
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Explore\nWhat?\n")
+	done := make(chan int, 1)
+	go func() {
+		_, _, code := runMain(t, "explore", "--task", task, "--dir", t.TempDir())
+		done <- code
+	}()
+	select {
+	case <-entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the run never reached the sandbox")
+	}
+	// the run is claimed and under way: its record exists, with no status yet
+	id := runID(t, state)
+	res := loadResult(t, state, id)
+	if res["mode"] != "explore" {
+		t.Errorf("result: %v", res)
+	}
+	if _, ok := res["status"]; ok {
+		t.Errorf("the live run's record already has a status: %v", res)
+	}
+	// Prune's "no result.json after a day" rule cannot delete a run that is still going
+	dir := filepath.Join(state, "baton", "runs", id)
+	twoDaysAgo := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(dir, twoDaysAgo, twoDaysAgo); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, code := runMain(t, "list"); code != 0 {
+		t.Errorf("list: code %d", code)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("Prune deleted the live run: %v", err)
+	}
+	releaseFn()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Errorf("explore: code %d", code)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the run never finished")
+	}
+}
+
+// TestContinueAfterFailedRound is robustness B item 7: a round that failed inside the
+// attempt, after creating its export dir, must not block the next attempt at the same
+// round — today that fails every later write --continue with "file exists".
+func TestContinueAfterFailedRound(t *testing.T) {
+	state := setup(t)
+	repo := newRepo(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Add a feature\nImplement it.\n")
+	if _, stderr, code := runMain(t, "write", "--task", task, "--repo", repo); code != 0 {
+		t.Fatalf("write: code %d, stderr %s", code, stderr)
+	}
+	id := runID(t, state)
+	more := filepath.Join(t.TempDir(), "MORE.md")
+	writeFile(t, more, "Also add tests.\n")
+	// round 2 fails inside the attempt, after the export dir was created
+	old := sandboxCommand
+	sandboxCommand = func(workdir string, rw []string, needs adapter.Needs, argv []string) ([]string, []string, func(), error) {
+		return nil, nil, nil, errors.New("sandbox unavailable")
+	}
+	t.Cleanup(func() { sandboxCommand = old })
+	if _, _, code := runMain(t, "write", "--continue", id, "--task", more); code == 0 {
+		t.Fatal("expected the round to fail")
+	}
+	if _, err := os.Stat(filepath.Join(state, "baton", "runs", id, "export-2")); err != nil {
+		t.Fatalf("the failed round left no export-2 dir: %v", err)
+	}
+	// the retry runs the same round again and succeeds
+	sandboxCommand = old
+	if _, stderr, code := runMain(t, "write", "--continue", id, "--task", more); code != 0 {
+		t.Fatalf("retry: code %d, stderr %s", code, stderr)
+	}
+	if res := loadResult(t, state, id); res["rounds"] != float64(2) {
+		t.Errorf("rounds: %v", res["rounds"])
 	}
 }
 

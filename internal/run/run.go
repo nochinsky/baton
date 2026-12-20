@@ -206,11 +206,26 @@ func Save(r *Record) error {
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, "result.json.tmp")
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	// A unique temp file in the run dir: a stale tmp file from a killed baton (or
+	// another baton saving the same run) cannot collide with it.
+	tmp, err := os.CreateTemp(dir, "result.json.tmp-")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(dir, "result.json"))
+	defer os.Remove(tmp.Name())
+	// CreateTemp makes the file 0600; result.json has always been 0644.
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), filepath.Join(dir, "result.json"))
 }
 
 // List returns the runs' records, sorted by creation time and then id, skipping

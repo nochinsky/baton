@@ -121,6 +121,36 @@ func TestSaveLoadList(t *testing.T) {
 	}
 }
 
+// TestSaveUniqueTempFile is robustness B item 1: Save writes through a unique temp
+// file in the run dir, so a stale result.json.tmp (here: a directory, as a killed or
+// older baton could leave) cannot break the save, and no temp file is left behind.
+func TestSaveUniqueTempFile(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := filepath.Join(RunsDir(), "run")
+	if err := os.MkdirAll(filepath.Join(dir, "result.json.tmp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(&Record{ID: "run", Mode: types.ModeExplore, Status: types.StatusDone, Created: 1}); err != nil {
+		t.Fatalf("Save with a stale result.json.tmp in the way: %v", err)
+	}
+	got, err := Load("run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != types.StatusDone {
+		t.Errorf("loaded: %+v", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "result.json.tmp-") {
+			t.Errorf("temp file left behind: %s", e.Name())
+		}
+	}
+}
+
 // TestSaveLoadHitTimeLimit is the round trip of a record that hit the time limit after
 // reporting a status: the status and the limit are two separate fields, and the file
 // writes the new form, not the old "<status>, hit the time limit" text.
