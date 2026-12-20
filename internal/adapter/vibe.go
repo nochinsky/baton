@@ -17,6 +17,9 @@ func init() { register("vibe", vibe{}) }
 
 func (vibe) Name() string { return "vibe" }
 
+// Budgets is vibe's budget flags: it honours both --max-turns and --max-tokens.
+func (vibe) Budgets() (bool, bool) { return true, true }
+
 // Argv builds the vibe argv for a run, as vibe-task's run_vibe did; the prompt goes in
 // --prompt-file, not on stdin. The worker's extra Args are appended last, after
 // baton's own flags.
@@ -98,10 +101,11 @@ func (vibe) Sandbox(r Run) (Needs, error) {
 
 // ParseOutcome reads a vibe run's outcome, as vibe-task's run_vibe computed it: the
 // report is stdout trimmed; the status comes from the last STATUS line, else from the
-// exit code (3 is vibe's time limit) and whether the report is empty; the usage comes
-// from export.json files under outputDir; on failure the error is the last 5 lines of
-// the stderr log, and a stderr naming the OS keyring timeout marks the failure
-// transient.
+// exit code and whether the report is empty; the usage comes from export.json files
+// under outputDir; on failure the error is the last 5 lines of the stderr log, and a
+// stderr naming the OS keyring timeout marks the failure transient. Vibe exits 3 for
+// any of its limits, so which limit was hit is read from the export's outcome
+// (time_limit, token_limit, turn_limit), not assumed from the exit code.
 func (vibe) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome {
 	report := strings.TrimSpace(stdout)
 	status, hasStatus := reportStatus(report)
@@ -114,11 +118,9 @@ func (vibe) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome 
 		}
 	}
 	oc := Outcome{Report: report, Status: status}
-	if code == 3 {
-		// Vibe's own time limit: a reported status is kept and the limit recorded
-		// separately; no STATUS line means the run timed out.
-		oc.Status, oc.HitTimeLimit = oc.Status.WithTimeLimit()
-	}
+	// The export's outcome names which of vibe's limits the run hit, if any; the last
+	// export.json wins, as for the usage.
+	var exportOutcome string
 	filepath.Walk(outputDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() || info.Name() != "export.json" {
 			return nil
@@ -146,9 +148,24 @@ func (vibe) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome 
 		} else if s, ok := e["outcome"].(string); ok && s != "" {
 			usage.StopReason = s
 		}
+		if s, ok := e["outcome"].(string); ok {
+			exportOutcome = s
+		}
 		oc.Usage = usage
 		return nil
 	})
+	if code == 3 {
+		// Vibe exits 3 for any of its limits; the export's outcome says which one.
+		// Without an export that names a limit (vibe died before writing it, or the
+		// outcome names no limit) the old assumption stands: the time limit. A
+		// reported status is kept and the limit recorded separately; no STATUS line
+		// means the run timed out.
+		oc.Limit = vibeLimit(exportOutcome)
+		if oc.Limit == "" {
+			oc.Limit = types.LimitTime
+		}
+		oc.Status = oc.Status.WithLimit()
+	}
 	if oc.Status == types.StatusFailed {
 		text := stderrText(stderrLog)
 		// Vibe's message when the OS keyring times out on sign-in; the run is
@@ -157,6 +174,21 @@ func (vibe) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome 
 		oc.Error = tailLines(text, 5)
 	}
 	return oc
+}
+
+// vibeLimit maps a vibe export's outcome value to the limit it names: time_limit to
+// the time limit, token_limit to the token limit, turn_limit to the turn limit. Any
+// other value ("finished", "config_error", ...) names no limit.
+func vibeLimit(outcome string) string {
+	switch outcome {
+	case "time_limit":
+		return types.LimitTime
+	case "token_limit":
+		return types.LimitTokens
+	case "turn_limit":
+		return types.LimitTurns
+	}
+	return ""
 }
 
 // int64Field reads a JSON number field as *int64, nil when absent or not a number.

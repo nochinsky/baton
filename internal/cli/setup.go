@@ -18,8 +18,10 @@ const setupParallel = 2
 // config.Load reads) with one worker per CLI found, named after the CLI: tier cheap
 // for vibe, scarce for the others. An existing config file is never overwritten: it
 // prints the workers it would add that are not configured yet (by cli) and exits 1.
-// Main loads the config first, so cfg is the existing file's config when there is one.
-func cmdSetup(cfg config.Config, args []string) error {
+// Main exempts setup from the config load, so a broken config cannot dead the command:
+// setup loads the config itself, and when the existing file cannot be parsed it says
+// so, lists every CLI found as "would add" and exits 1 without writing.
+func cmdSetup(args []string) error {
 	if len(args) > 0 {
 		return usageError{"setup takes no arguments"}
 	}
@@ -41,9 +43,21 @@ func cmdSetup(cfg config.Config, args []string) error {
 		return err
 	}
 	path := filepath.Join(cfgDir, "config.toml")
+	cfg, loadErr := config.Load()
 	_, statErr := os.Stat(path)
 	switch {
 	case statErr == nil:
+		if loadErr != nil {
+			// The file exists but cannot be parsed: say so, list every CLI found
+			// as "would add" (nothing can be confirmed configured), and leave the
+			// file alone. Main prints the load error itself.
+			fmt.Printf("%s exists but cannot be parsed; not overwriting it\n", path)
+			fmt.Printf("would add these workers (on PATH):\n")
+			for _, cli := range found {
+				fmt.Printf("  %s\n", setupWorkerLine(cli))
+			}
+			return loadErr
+		}
 		configured := map[string]bool{}
 		for _, w := range cfg.Workers {
 			configured[w.CLI] = true
@@ -65,6 +79,11 @@ func cmdSetup(cfg config.Config, args []string) error {
 		return fmt.Errorf("%s already exists; not overwriting it", path)
 	case !os.IsNotExist(statErr):
 		return statErr
+	}
+	if loadErr != nil {
+		// No file to overwrite, but the load failed anyway: never write over a
+		// config that could not be read.
+		return loadErr
 	}
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		return err

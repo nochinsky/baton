@@ -140,6 +140,52 @@ func TestSetup(t *testing.T) {
 		}
 	})
 
+	// robustness C2 item 1: a broken existing config must not dead `baton setup`.
+	// Setup runs, says the file exists and cannot be parsed (the load error), lists
+	// every CLI found as "would add", and exits 1 without writing.
+	t.Run("broken existing config", func(t *testing.T) {
+		configHome := setupSetup(t, "vibe", "claude")
+		path := setupConfigPath(configHome)
+		broken := "[[worker]]\nname = \"vibe\"\ncli = \"vibe\"\nparalle = 3\n"
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(broken), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stdout, stderr, code := runMain(t, "setup")
+		if code != 1 {
+			t.Errorf("code %d, want 1", code)
+		}
+		// the parse error is printed
+		if !strings.Contains(stdout+stderr, "unknown key") {
+			t.Errorf("output lacks the parse error:\n%s%s", stdout, stderr)
+		}
+		if !strings.Contains(stdout, "cannot be parsed") {
+			t.Errorf("stdout lacks the cannot-be-parsed line:\n%s", stdout)
+		}
+		// every CLI found is listed as would-add
+		if !strings.Contains(stdout, "would add") {
+			t.Errorf("stdout lacks the would-add list:\n%s", stdout)
+		}
+		for _, cli := range []string{"vibe", "claude"} {
+			if !strings.Contains(stdout, cli) {
+				t.Errorf("stdout lacks the would-add worker %q:\n%s", cli, stdout)
+			}
+		}
+		if strings.Contains(stdout, "wrote") {
+			t.Errorf("stdout claims a write:\n%s", stdout)
+		}
+		// the file is unchanged
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != broken {
+			t.Errorf("config was overwritten:\n%s", data)
+		}
+	})
+
 	t.Run("takes no arguments", func(t *testing.T) {
 		setupSetup(t, "vibe")
 		_, _, code := runMain(t, "setup", "extra")

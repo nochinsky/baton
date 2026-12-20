@@ -17,7 +17,9 @@ func init() { fakeCLIs["vibe"] = func() int { return fakeVibe(os.Args[1:]) } }
 // write mode (the prompt says "You are a worker agent") appends a line to fake-work.txt
 // in the workdir. BATON_FAKE_SLEEP sleeps before printing, BATON_FAKE_SLEEP_AFTER after;
 // BATON_FAKE_TRANSIENT fails the attempt whose output dir is not the "-retry" one with
-// the OS keyring timeout on stderr.
+// the OS keyring timeout on stderr. BATON_FAKE_OUTCOME adds an "outcome" field to the
+// export (time_limit, token_limit, turn_limit, ...), as vibe writes for a run that hit
+// one of its limits.
 func fakeVibe(args []string) int {
 	var promptFile, workdir, outputDir string
 	for i := 0; i < len(args); i++ {
@@ -66,6 +68,9 @@ func fakeVibe(args []string) int {
 		}
 		if os.Getenv("BATON_FAKE_USAGE_NULL") != "" {
 			export["usage"] = nil
+		}
+		if o := os.Getenv("BATON_FAKE_OUTCOME"); o != "" {
+			export["outcome"] = o
 		}
 		data, _ := json.Marshal(export)
 		os.WriteFile(filepath.Join(outputDir, "export.json"), data, 0o644)

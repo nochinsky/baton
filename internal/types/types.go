@@ -23,10 +23,10 @@ func (m Mode) Valid() bool {
 	return false
 }
 
-// Status is a run's status. The time limit is not part of the status text: a run that
-// reported a status and then hit the limit keeps that status and is marked separately
-// (Record.HitTimeLimit, Outcome.HitTimeLimit); a run with no STATUS line that hit the
-// limit is StatusTimedOut.
+// Status is a run's status. A limit is not part of the status text: a run that
+// reported a status and then hit a limit keeps that status and the limit is recorded
+// separately (Record.Limit, Outcome.Limit); a run with no STATUS line that hit a limit
+// is StatusTimedOut.
 type Status string
 
 const (
@@ -36,9 +36,22 @@ const (
 	StatusFailed   Status = "failed"
 	StatusUnknown  Status = "unknown"
 	StatusTimedOut Status = "timed out"
+	// StatusRunning is display-only: a record with no status yet — the initial
+	// record saved at claim time, while the run is still going — reads as running
+	// in list and show. It is never written to a record.
+	StatusRunning Status = "running"
 )
 
-// Valid reports whether s is one of the named statuses.
+// The limits a run can hit, as Record.Limit and Outcome.Limit record them: the time
+// limit (baton's own or the CLI's), the token limit and the turn limit.
+const (
+	LimitTime   = "time"
+	LimitTokens = "tokens"
+	LimitTurns  = "turns"
+)
+
+// Valid reports whether s is one of the recorded statuses (StatusRunning is
+// display-only and never recorded).
 func (s Status) Valid() bool {
 	switch s {
 	case StatusDone, StatusPartial, StatusBlocked, StatusFailed, StatusUnknown, StatusTimedOut:
@@ -47,16 +60,16 @@ func (s Status) Valid() bool {
 	return false
 }
 
-// WithTimeLimit applies the time-limit rule to a status: a status the report stated
-// (done, partial or blocked) is kept and the second return value reports that the run
-// hit the time limit after reporting it; anything else — no STATUS line — becomes
-// StatusTimedOut.
-func (s Status) WithTimeLimit() (Status, bool) {
+// WithLimit applies the limit rule to a status: a status the report stated (done,
+// partial or blocked) is kept — the run hit a limit after reporting it, and which
+// limit is recorded separately (Record.Limit, Outcome.Limit); anything else — no
+// STATUS line — becomes StatusTimedOut.
+func (s Status) WithLimit() Status {
 	switch s {
 	case StatusDone, StatusPartial, StatusBlocked:
-		return s, true
+		return s
 	}
-	return StatusTimedOut, false
+	return StatusTimedOut
 }
 
 // Verdict is a review's verdict.

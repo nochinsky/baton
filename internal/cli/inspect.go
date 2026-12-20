@@ -24,6 +24,15 @@ func cmdShow(args []string) error {
 	if err != nil {
 		return err
 	}
+	if res.Status == "" {
+		// A run still going: the initial record saved at claim time has no status
+		// and no report yet. Show it as running, not as "no report yet".
+		v := *res
+		v.Status = types.StatusRunning
+		printRecord(&v)
+		fmt.Printf("\nrun %s is still running; no report yet\n", res.ID)
+		return nil
+	}
 	runsDir, err := run.RunsDir()
 	if err != nil {
 		return err
@@ -55,6 +64,9 @@ func cmdDiff(args []string) error {
 	}
 	if res.Mode != types.ModeWrite {
 		return fmt.Errorf("only write runs have a diff")
+	}
+	if res.Cleaned != "" {
+		return fmt.Errorf("run %s was cleaned; only a write run whose worktree still exists has a diff", res.ID)
 	}
 	out, err := worktree.Diff(res)
 	if err != nil {
@@ -154,12 +166,14 @@ func cmdList(args []string) error {
 		case res.Mode == types.ModeWrite:
 			state = "open"
 		}
-		status := run.StatusText(res.Status, res.HitTimeLimit)
+		status := run.StatusText(res.Status, res.Limit)
 		if res.Mode == types.ModeReview && res.Verdict != "" {
 			status = string(res.Verdict) // a review's verdict is what matters, not its status
 		}
 		if status == "" {
-			status = "?"
+			// No status yet: the initial record saved at claim time — the run is
+			// still going.
+			status = string(types.StatusRunning)
 		}
 		where := res.Repo
 		if where == "" {

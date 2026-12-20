@@ -26,34 +26,34 @@ import (
 // records written by older bats still load. Usage lives in the adapter package:
 // adapter cannot import run (run imports config, which imports adapter).
 type Record struct {
-	ID           string         `json:"id"`
-	Mode         types.Mode     `json:"mode"` // explore | write | review
-	Worker       string         `json:"worker"`
-	Status       types.Status   `json:"status,omitempty"`
-	HitTimeLimit bool           `json:"hit_time_limit,omitempty"` // hit the limit after reporting a status
-	Seconds      int            `json:"seconds,omitempty"`
-	Exit         int            `json:"exit,omitempty"`
-	Dir          string         `json:"dir,omitempty"`  // explore
-	Repo         string         `json:"repo,omitempty"` // write
-	Branch       string         `json:"branch,omitempty"`
-	Worktree     string         `json:"worktree,omitempty"`
-	Base         string         `json:"base,omitempty"`
-	Start        string         `json:"start,omitempty"`
-	Commit       string         `json:"commit,omitempty"`
-	Title        string         `json:"title,omitempty"`
-	Linked       []string       `json:"linked,omitempty"`
-	Files        []string       `json:"files,omitempty"`
-	Diffstat     string         `json:"diffstat,omitempty"`
-	Usage        *adapter.Usage `json:"usage,omitempty"`
-	Error        string         `json:"error,omitempty"`
-	Report       string         `json:"report,omitempty"` // path of report.md
-	Rounds       int            `json:"rounds,omitempty"`
-	Created      float64        `json:"created,omitempty"` // unix seconds
-	Applied      float64        `json:"applied,omitempty"`
-	Cleaned      string         `json:"cleaned,omitempty"`
-	Of           string         `json:"of,omitempty"`      // review: the reviewed run's id
-	Verdict      types.Verdict  `json:"verdict,omitempty"` // review: ship | fix-first | rethink | unknown
-	Reviews      []Review       `json:"reviews,omitempty"` // write: the reviews of this run
+	ID       string         `json:"id"`
+	Mode     types.Mode     `json:"mode"` // explore | write | review
+	Worker   string         `json:"worker"`
+	Status   types.Status   `json:"status,omitempty"`
+	Limit    string         `json:"limit,omitempty"` // the limit hit after reporting a status: time, tokens, turns
+	Seconds  int            `json:"seconds,omitempty"`
+	Exit     int            `json:"exit,omitempty"`
+	Dir      string         `json:"dir,omitempty"`  // explore
+	Repo     string         `json:"repo,omitempty"` // write
+	Branch   string         `json:"branch,omitempty"`
+	Worktree string         `json:"worktree,omitempty"`
+	Base     string         `json:"base,omitempty"`
+	Start    string         `json:"start,omitempty"`
+	Commit   string         `json:"commit,omitempty"`
+	Title    string         `json:"title,omitempty"`
+	Linked   []string       `json:"linked,omitempty"`
+	Files    []string       `json:"files,omitempty"`
+	Diffstat string         `json:"diffstat,omitempty"`
+	Usage    *adapter.Usage `json:"usage,omitempty"`
+	Error    string         `json:"error,omitempty"`
+	Report   string         `json:"report,omitempty"` // path of report.md
+	Rounds   int            `json:"rounds,omitempty"`
+	Created  float64        `json:"created,omitempty"` // unix seconds
+	Applied  float64        `json:"applied,omitempty"`
+	Cleaned  string         `json:"cleaned,omitempty"`
+	Of       string         `json:"of,omitempty"`      // review: the reviewed run's id
+	Verdict  types.Verdict  `json:"verdict,omitempty"` // review: ship | fix-first | rethink | unknown
+	Reviews  []Review       `json:"reviews,omitempty"` // write: the reviews of this run
 }
 
 // Review is one review of a write run, as appended to the author's record.
@@ -67,15 +67,17 @@ type Review struct {
 // time limit after reporting a status: the status text ended with this suffix.
 const timeLimitSuffix = ", hit the time limit"
 
-// UnmarshalJSON reads a record, including the old form that wrote the time limit into
-// the status text: "<status>, hit the time limit" becomes that status with
-// HitTimeLimit set, and "timed out" reads as StatusTimedOut. Writing always uses the
-// new form: status and hit_time_limit as separate fields.
+// UnmarshalJSON reads a record, including the old forms that marked the time limit:
+// the status text "<status>, hit the time limit" and the separate hit_time_limit
+// field both become that status with Limit set to "time", and "timed out" reads as
+// StatusTimedOut. Writing always uses the new form: status and limit as separate
+// fields.
 func (r *Record) UnmarshalJSON(data []byte) error {
 	type plain Record
 	var v struct {
 		plain
-		Status types.Status `json:"status,omitempty"`
+		Status       types.Status `json:"status,omitempty"`
+		HitTimeLimit bool         `json:"hit_time_limit,omitempty"` // the old separate field
 	}
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err
@@ -84,21 +86,35 @@ func (r *Record) UnmarshalJSON(data []byte) error {
 	s := string(v.Status)
 	if strings.HasSuffix(s, timeLimitSuffix) {
 		r.Status = types.Status(strings.TrimSuffix(s, timeLimitSuffix))
-		r.HitTimeLimit = true
+		r.Limit = types.LimitTime
 	} else {
 		r.Status = v.Status
+	}
+	if r.Limit == "" && v.HitTimeLimit {
+		r.Limit = types.LimitTime
 	}
 	return nil
 }
 
 // StatusText formats a status for display (list, the printed result): "<status>, hit
-// the time limit" when the run reported a status and then hit the time limit, the
-// status alone otherwise.
-func StatusText(status types.Status, hitTimeLimit bool) string {
-	if hitTimeLimit {
+// the time limit" (or token/turn limit) when the run reported a status and then hit
+// that limit, the status alone otherwise.
+func StatusText(status types.Status, limit string) string {
+	if limit != "" {
 		switch status {
 		case types.StatusDone, types.StatusPartial, types.StatusBlocked:
-			return string(status) + timeLimitSuffix
+			var word string
+			switch limit {
+			case types.LimitTime:
+				word = "time"
+			case types.LimitTokens:
+				word = "token"
+			case types.LimitTurns:
+				word = "turn"
+			}
+			if word != "" {
+				return string(status) + ", hit the " + word + " limit"
+			}
 		}
 	}
 	return string(status)
@@ -177,7 +193,16 @@ func NewID(task string) (string, error) {
 	return "", fmt.Errorf("could not allocate a run id")
 }
 
-var idRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,80}$`)
+var idRE = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]{0,79}$`)
+
+// ValidID reports whether id is a run id: the pattern ClaimID enforces — a letter,
+// digit, '.' or '_' first (so an id never starts with '-', which no command could
+// address), then letters, digits, '.', '_' and '-', at most 80 characters — and not
+// "." or "..", which the pattern alone would allow but which point outside the runs
+// directory (ClaimID can never create them: the mkdir fails with "exists").
+func ValidID(id string) bool {
+	return id != "." && id != ".." && idRE.MatchString(id)
+}
 
 // ClaimID claims the requested id, or allocates a fresh one when none was requested.
 // The claim is atomic: the id's directory is created with a single mkdir, so two
@@ -186,8 +211,8 @@ func ClaimID(requested, task string) (string, error) {
 	if requested == "" {
 		return NewID(task)
 	}
-	if !idRE.MatchString(requested) {
-		return "", fmt.Errorf("--id may only contain letters, digits, '.', '_' and '-'")
+	if !ValidID(requested) {
+		return "", fmt.Errorf("--id must start with a letter, digit, '.' or '_' and contain only letters, digits, '.', '_' and '-' (at most 80 characters)")
 	}
 	dir, err := RunsDir()
 	if err != nil {
@@ -205,8 +230,13 @@ func ClaimID(requested, task string) (string, error) {
 	return requested, nil
 }
 
-// Load reads a run's result.json.
+// Load reads a run's result.json. The id is validated against the same pattern
+// ClaimID enforces first, so an id like "../x" or "a/b" cannot reach outside the
+// runs directory.
 func Load(id string) (*Record, error) {
+	if !ValidID(id) {
+		return nil, fmt.Errorf("no run %q (see `baton list`)", id)
+	}
 	dir, err := RunsDir()
 	if err != nil {
 		return nil, err
@@ -380,7 +410,7 @@ func (l *Lock) Release() { l.f.Close() }
 // half-finished edits and remove the worktree under the worker. An id that is not a
 // run id, or a run that does not exist, gives the same error Load gives.
 func LockRun(id string) (*Lock, error) {
-	if !idRE.MatchString(id) {
+	if !ValidID(id) {
 		return nil, fmt.Errorf("no run %q (see `baton list`)", id)
 	}
 	dir, err := RunsDir()

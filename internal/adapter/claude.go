@@ -18,6 +18,10 @@ func init() { register("claude", claude{}) }
 
 func (claude) Name() string { return "claude" }
 
+// Budgets is claude's budget flags: it honours --max-turns but has no token limit
+// flag (MaxTokens is ignored in Argv).
+func (claude) Budgets() (bool, bool) { return true, false }
+
 // claudeResult is the single JSON object `claude -p --output-format json` prints.
 type claudeResult struct {
 	Subtype        string   `json:"subtype"`

@@ -18,6 +18,10 @@ func init() { register("opencode", opencode{}) }
 
 func (opencode) Name() string { return "opencode" }
 
+// Budgets is opencode's budget flags: it has no turn or token limit flags, so both
+// are ignored (the time limit is baton's own).
+func (opencode) Budgets() (bool, bool) { return false, false }
+
 // Argv builds the opencode argv for a run; the prompt goes on stdin. --standalone runs a
 // private server instead of the user's background service, --format json puts the event
 // lines on stdout, and --auto approves tool calls: baton's bubblewrap is the sandbox,

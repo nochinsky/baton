@@ -110,11 +110,12 @@ func Main(args []string) int {
 		fmt.Print(usage)
 		return 0
 	}
-	// doctor loads the config itself: a broken config is a failed check it prints, not
-	// a dead command.
+	// doctor and setup load the config themselves: for doctor a broken config is a
+	// failed check it prints, not a dead command; setup reports the load error and
+	// lists what it would add, without overwriting the file.
 	var cfg config.Config
 	var err error
-	if cmd != "doctor" {
+	if cmd != "doctor" && cmd != "setup" {
 		cfg, err = config.Load()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "baton: %v\n", err)
@@ -155,7 +156,7 @@ func Main(args []string) int {
 	case "workers":
 		err = cmdWorkers(cfg, rest)
 	case "setup":
-		err = cmdSetup(cfg, rest)
+		err = cmdSetup(rest)
 	case "doctor":
 		err = cmdDoctor(rest)
 	default:
@@ -261,12 +262,11 @@ func now() float64 { return float64(time.Now().UnixNano()) / 1e9 }
 // reportPrint is how much of the report each mode prints before truncating.
 var reportPrint = map[types.Mode]int{types.ModeExplore: 24000, types.ModeWrite: 8000, types.ModeReview: 24000}
 
-// printResult prints the run's result as JSON, then the report, as vibe-task's
-// print_result did. The fields print_result didn't print are cleared on a copy of the
-// record; omitempty leaves out everything else that is unset. The status prints as
-// list shows it: "<status>, hit the time limit" for a run that hit the limit after
-// reporting a status.
-func printResult(res *run.Record, report string) {
+// printRecord prints the run's record as JSON: the fields print_result didn't print
+// are cleared on a copy of the record, omitempty leaves out everything else that is
+// unset, and the status prints as list shows it ("<status>, hit the time limit" etc.
+// for a run that hit a limit after reporting a status).
+func printRecord(res *run.Record) {
 	v := *res
 	v.Dir = ""
 	v.Base = ""
@@ -275,9 +275,9 @@ func printResult(res *run.Record, report string) {
 	v.Rounds = 0
 	v.Created = 0
 	v.Exit = 0
-	if v.HitTimeLimit {
-		v.Status = types.Status(run.StatusText(v.Status, true))
-		v.HitTimeLimit = false
+	if v.Limit != "" {
+		v.Status = types.Status(run.StatusText(v.Status, v.Limit))
+		v.Limit = ""
 	}
 	data, err := json.MarshalIndent(v, "", " ")
 	if err != nil {
@@ -285,6 +285,12 @@ func printResult(res *run.Record, report string) {
 	} else {
 		fmt.Println(string(data))
 	}
+}
+
+// printResult prints the run's result as JSON, then the report, as vibe-task's
+// print_result did.
+func printResult(res *run.Record, report string) {
+	printRecord(res)
 	fmt.Printf("\n--- %s's report ---\n", res.Worker)
 	runes := []rune(report)
 	if limit := reportPrint[res.Mode]; len(runes) <= limit {

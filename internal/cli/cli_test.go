@@ -17,6 +17,7 @@ import (
 
 	"github.com/nochinsky/baton/internal/adapter"
 	"github.com/nochinsky/baton/internal/run"
+	"github.com/nochinsky/baton/internal/types"
 	"github.com/nochinsky/baton/internal/version"
 )
 
@@ -605,6 +606,44 @@ func TestShowAndListAfterRun(t *testing.T) {
 	_ = stdout
 }
 
+// TestShowRejectsTraversalIDs is robustness C2 item 2 at the command level: `baton
+// show ../x` and friends cannot read a result.json outside the runs directory, here
+// with one planted exactly where the traversal would read it.
+func TestShowRejectsTraversalIDs(t *testing.T) {
+	state := setup(t)
+	// <state>/baton/x/result.json is what "../x" resolves to from the runs directory
+	outside := filepath.Join(state, "baton", "x")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(outside, "result.json"), `{"id": "x", "mode": "explore", "status": "done"}`)
+	for _, args := range [][]string{{"show", "../x"}, {"diff", "../x"}, {"show", "a/b"}, {"clean", ".."}} {
+		_, stderr, code := runMain(t, args...)
+		if code == 0 || !strings.Contains(stderr, "no run") {
+			t.Errorf("%v: code %d, stderr %q", args, code, stderr)
+		}
+	}
+}
+
+// TestExploreIDLeadingDash is robustness C2 item 3 at the command level: --id=-foo is
+// refused instead of creating a run no command could address.
+func TestExploreIDLeadingDash(t *testing.T) {
+	state := setup(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Explore\nWhat?\n")
+	_, stderr, code := runMain(t, "explore", "--task", task, "--dir", t.TempDir(), "--id=-foo")
+	if code == 0 || !strings.Contains(stderr, "--id") {
+		t.Errorf("code %d, stderr %q", code, stderr)
+	}
+	entries, err := os.ReadDir(filepath.Join(state, "baton", "runs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("a run was created despite the refused id: %v", entries)
+	}
+}
+
 func TestTimeLimitEnforced(t *testing.T) {
 	task := filepath.Join(t.TempDir(), "SPEC.md")
 	writeFile(t, task, "# Explore\nWhat?\n")
@@ -648,10 +687,215 @@ func TestTimeLimitEnforced(t *testing.T) {
 			t.Errorf("stdout:\n%s", stdout)
 		}
 		// the record writes the new form: the status and the limit as separate fields
-		if res := loadResult(t, state, runID(t, state)); res["status"] != "done" || res["hit_time_limit"] != true {
+		if res := loadResult(t, state, runID(t, state)); res["status"] != "done" || res["limit"] != "time" {
 			t.Errorf("result: %v", res)
 		}
 	})
+}
+
+// TestFailedThenTimedOutKeepsError is robustness C2 item 4: a worker that failed (its
+// stderr tail is the outcome's error) and then hung past baton's deadline reads
+// "timed out", but the record keeps the failure text — today the error was dropped
+// because the status was no longer "failed".
+func TestFailedThenTimedOutKeepsError(t *testing.T) {
+	state := setup(t)
+	old := timeLimitGrace
+	timeLimitGrace = 300 * time.Millisecond
+	t.Cleanup(func() { timeLimitGrace = old })
+	// the worker prints its report and the failure lines, then hangs; baton kills it
+	// at the time limit + grace
+	t.Setenv("BATON_FAKE_EXIT", "1")
+	t.Setenv("BATON_FAKE_STATUS", "none")
+	t.Setenv("BATON_FAKE_SLEEP_AFTER", "30")
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Explore\nWhat?\n")
+	stdout, stderr, code := runMain(t, "explore", "--task", task, "--dir", t.TempDir(), "--time-limit", "1")
+	if code != 0 {
+		t.Fatalf("code %d, stderr %s", code, stderr)
+	}
+	if !strings.Contains(stdout, `"status": "timed out"`) {
+		t.Errorf("stdout:\n%s", stdout)
+	}
+	res := loadResult(t, state, runID(t, state))
+	if res["status"] != "timed out" {
+		t.Errorf("status: %v", res["status"])
+	}
+	errStr, _ := res["error"].(string)
+	if !strings.Contains(errStr, "fake error line") {
+		t.Errorf("the failure text was dropped: %v", res)
+	}
+}
+
+// TestDiffCleanedOrGoneWorktree is robustness C2 item 5 at the command level: `baton
+// diff` of a cleaned run says the run was cleaned, and of a run whose worktree was
+// deleted by hand says the worktree is gone — not that its .git was changed.
+func TestDiffCleanedOrGoneWorktree(t *testing.T) {
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Add a feature\nImplement it.\n")
+
+	t.Run("cleaned run", func(t *testing.T) {
+		state := setup(t)
+		repo := newRepo(t)
+		if _, stderr, code := runMain(t, "write", "--task", task, "--repo", repo); code != 0 {
+			t.Fatalf("write: code %d, stderr %s", code, stderr)
+		}
+		id := runID(t, state)
+		if _, stderr, code := runMain(t, "clean", id); code != 0 {
+			t.Fatalf("clean: code %d, stderr %s", code, stderr)
+		}
+		_, stderr, code := runMain(t, "diff", id)
+		if code == 0 || !strings.Contains(stderr, "was cleaned") {
+			t.Errorf("diff of a cleaned run: code %d, stderr %q", code, stderr)
+		}
+	})
+
+	t.Run("worktree deleted by hand", func(t *testing.T) {
+		state := setup(t)
+		repo := newRepo(t)
+		if _, stderr, code := runMain(t, "write", "--task", task, "--repo", repo); code != 0 {
+			t.Fatalf("write: code %d, stderr %s", code, stderr)
+		}
+		id := runID(t, state)
+		if err := os.RemoveAll(filepath.Join(state, "baton", "worktrees", id)); err != nil {
+			t.Fatal(err)
+		}
+		_, stderr, code := runMain(t, "diff", id)
+		if code == 0 || !strings.Contains(stderr, "the worktree is gone (cleaned or deleted)") {
+			t.Errorf("diff of a deleted worktree: code %d, stderr %q", code, stderr)
+		}
+		if strings.Contains(stderr, ".git was changed") {
+			t.Errorf("a missing worktree reported as tampering: %q", stderr)
+		}
+	})
+}
+
+// TestIgnoredBudgetFlagsAreSaid is robustness C2 item 6: when the user passes a budget
+// flag the worker's CLI ignores, one line on stderr says so; flags the CLI honours and
+// defaults that were not passed print nothing.
+func TestIgnoredBudgetFlagsAreSaid(t *testing.T) {
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Explore\nWhat?\n")
+	explore := func(t *testing.T, extra ...string) (stdout, stderr string, code int) {
+		t.Helper()
+		args := append([]string{"explore", "--task", task, "--dir", t.TempDir()}, extra...)
+		return runMain(t, args...)
+	}
+
+	t.Run("codex ignores both", func(t *testing.T) {
+		setupCLI(t, "coder", "codex")
+		_, stderr, code := explore(t, "--max-turns", "5")
+		if code != 0 {
+			t.Fatalf("code %d, stderr %s", code, stderr)
+		}
+		if !strings.Contains(stderr, "baton: coder (codex) has no turn limit; only --time-limit applies") {
+			t.Errorf("stderr lacks the turn-limit note:\n%s", stderr)
+		}
+		if strings.Contains(stderr, "token limit") {
+			t.Errorf("stderr mentions a token limit not passed:\n%s", stderr)
+		}
+		_, stderr, code = explore(t, "--max-tokens", "1000")
+		if code != 0 {
+			t.Fatalf("code %d, stderr %s", code, stderr)
+		}
+		if !strings.Contains(stderr, "baton: coder (codex) has no token limit; only --time-limit applies") {
+			t.Errorf("stderr lacks the token-limit note:\n%s", stderr)
+		}
+		// no budget flags passed: nothing printed
+		_, stderr, code = explore(t)
+		if code != 0 {
+			t.Fatalf("code %d, stderr %s", code, stderr)
+		}
+		if strings.Contains(stderr, "has no ") {
+			t.Errorf("stderr notes a limit although no budget flag was passed:\n%s", stderr)
+		}
+	})
+
+	t.Run("vibe honours both", func(t *testing.T) {
+		setupCLI(t, "mistral", "vibe")
+		_, stderr, code := explore(t, "--max-turns", "5", "--max-tokens", "1000")
+		if code != 0 {
+			t.Fatalf("code %d, stderr %s", code, stderr)
+		}
+		if strings.Contains(stderr, "has no ") {
+			t.Errorf("stderr notes an ignored limit for vibe:\n%s", stderr)
+		}
+	})
+
+	t.Run("claude honours turns only", func(t *testing.T) {
+		setupCLI(t, "claude", "claude")
+		_, stderr, code := explore(t, "--max-turns", "5")
+		if code != 0 {
+			t.Fatalf("code %d, stderr %s", code, stderr)
+		}
+		if strings.Contains(stderr, "has no ") {
+			t.Errorf("stderr notes the honoured turn limit:\n%s", stderr)
+		}
+		_, stderr, code = explore(t, "--max-tokens", "1000")
+		if code != 0 {
+			t.Fatalf("code %d, stderr %s", code, stderr)
+		}
+		if !strings.Contains(stderr, "baton: claude (claude) has no token limit; only --time-limit applies") {
+			t.Errorf("stderr lacks the token-limit note:\n%s", stderr)
+		}
+	})
+}
+
+// TestVibeLimitEndToEnd is robustness C2 item 7 end to end: vibe exits 3 for any of its
+// limits, and the export's outcome says which one — the record, the printed result,
+// list and show all say which limit was hit.
+func TestVibeLimitEndToEnd(t *testing.T) {
+	state := setup(t)
+	t.Setenv("BATON_FAKE_OUTCOME", "token_limit")
+	t.Setenv("BATON_FAKE_EXIT", "3")
+	t.Setenv("BATON_FAKE_STATUS", "STATUS: partial")
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Explore\nWhat?\n")
+	stdout, stderr, code := runMain(t, "explore", "--task", task, "--dir", t.TempDir())
+	if code != 0 {
+		t.Fatalf("code %d, stderr %s", code, stderr)
+	}
+	if !strings.Contains(stdout, `"status": "partial, hit the token limit"`) {
+		t.Errorf("stdout:\n%s", stdout)
+	}
+	id := runID(t, state)
+	res := loadResult(t, state, id)
+	if res["status"] != "partial" || res["limit"] != "tokens" {
+		t.Errorf("result: %v", res)
+	}
+	stdout, _, code = runMain(t, "list")
+	if code != 0 || !strings.Contains(stdout, "partial, hit the token limit") {
+		t.Errorf("list: code %d\n%s", code, stdout)
+	}
+	stdout, _, code = runMain(t, "show", id)
+	if code != 0 || !strings.Contains(stdout, `"status": "partial, hit the token limit"`) {
+		t.Errorf("show: code %d\n%s", code, stdout)
+	}
+}
+
+// TestLiveRunReadsAsRunning is robustness C2 item 8: a record with no status yet — the
+// initial record saved at claim time, while the run is still going — reads as running
+// in list and show, not as "?" or a "no report yet" error.
+func TestLiveRunReadsAsRunning(t *testing.T) {
+	setup(t)
+	// the initial record of a run still going: claimed and saved, no status yet
+	id := "1220-120000-live"
+	if err := run.Save(&run.Record{ID: id, Mode: types.ModeExplore, Worker: "mistral", Dir: t.TempDir(), Created: now()}); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, code := runMain(t, "list")
+	if code != 0 || !strings.Contains(stdout, "running") {
+		t.Errorf("list: code %d\n%s", code, stdout)
+	}
+	stdout, _, code = runMain(t, "show", id)
+	if code != 0 {
+		t.Errorf("show of a live run: code %d\n%s", code, stdout)
+	}
+	if !strings.Contains(stdout, `"status": "running"`) {
+		t.Errorf("show:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "still running") {
+		t.Errorf("show lacks the still-running note:\n%s", stdout)
+	}
 }
 
 func TestTransientRetry(t *testing.T) {

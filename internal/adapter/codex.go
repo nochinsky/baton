@@ -16,6 +16,10 @@ func init() { register("codex", codex{}) }
 
 func (codex) Name() string { return "codex" }
 
+// Budgets is codex's budget flags: it has no turn or token limit flags, so both are
+// ignored (the time limit is baton's own).
+func (codex) Budgets() (bool, bool) { return false, false }
+
 // Argv builds the codex argv for a run; the prompt goes on stdin (the trailing "-"
 // makes codex read it). Codex's own sandbox and approvals are off on purpose: baton's
 // bubblewrap is the sandbox (codex cannot nest its own inside it), and read-only runs

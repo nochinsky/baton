@@ -28,23 +28,21 @@ func TestStatusValid(t *testing.T) {
 	}
 }
 
-func TestStatusWithTimeLimit(t *testing.T) {
+func TestStatusWithLimit(t *testing.T) {
 	for _, c := range []struct {
-		in      Status
-		want    Status
-		wantHit bool
+		in   Status
+		want Status
 	}{
-		{StatusDone, StatusDone, true},
-		{StatusPartial, StatusPartial, true},
-		{StatusBlocked, StatusBlocked, true},
-		{StatusFailed, StatusTimedOut, false},
-		{StatusUnknown, StatusTimedOut, false},
-		{StatusTimedOut, StatusTimedOut, false},
-		{"", StatusTimedOut, false},
+		{StatusDone, StatusDone},
+		{StatusPartial, StatusPartial},
+		{StatusBlocked, StatusBlocked},
+		{StatusFailed, StatusTimedOut},
+		{StatusUnknown, StatusTimedOut},
+		{StatusTimedOut, StatusTimedOut},
+		{"", StatusTimedOut},
 	} {
-		got, hit := c.in.WithTimeLimit()
-		if got != c.want || hit != c.wantHit {
-			t.Errorf("%q.WithTimeLimit() = %q, %v; want %q, %v", c.in, got, hit, c.want, c.wantHit)
+		if got := c.in.WithLimit(); got != c.want {
+			t.Errorf("%q.WithLimit() = %q; want %q", c.in, got, c.want)
 		}
 	}
 }

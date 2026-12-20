@@ -62,10 +62,15 @@ func TestClaimID(t *testing.T) {
 	if _, err := ClaimID("my-run.1_x", "task"); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Errorf("re-claim: %v", err)
 	}
-	for _, bad := range []string{"a/b", "a b", strings.Repeat("a", 81)} {
+	for _, bad := range []string{"a/b", "a b", strings.Repeat("a", 81), "-foo", "-", "--x", ".", "..", "../x"} {
 		if _, err := ClaimID(bad, "task"); err == nil {
 			t.Errorf("claim %q: expected error", bad)
 		}
+	}
+	// an id may not start with '-' (robustness C2 item 3): no command could address
+	// a run whose id looks like a flag
+	if _, err := ClaimID("-foo", "task"); err == nil || !strings.Contains(err.Error(), "--id") {
+		t.Errorf("claim -foo: %v", err)
 	}
 	if id, err := ClaimID("", "# Hi\n"); err != nil || id == "" {
 		t.Errorf("fresh: %q %v", id, err)
@@ -102,6 +107,47 @@ func TestClaimIDConcurrent(t *testing.T) {
 		if won != 1 {
 			t.Fatalf("round %d: %d of %d concurrent claims succeeded, want exactly 1", round, won, claimants)
 		}
+	}
+}
+
+// TestLoadRejectsBadIDs is robustness C2 items 2 and 3: Load validates the id against
+// the pattern ClaimID enforces, so "../x", "a/b" and friends cannot reach outside the
+// runs directory — here with result.json files planted exactly where a traversal would
+// read them, so the test fails when the validation is missing.
+func TestLoadRejectsBadIDs(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	dir := runsDir(t)
+	// runs/../x/result.json: outside the runs directory, where "../x" would read
+	outside := filepath.Join(dir, "..", "x")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "result.json"), []byte(`{"id": "x", "mode": "explore", "status": "done"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// runs/a/b/result.json: inside the runs directory but two levels deep, where
+	// "a/b" would read
+	nested := filepath.Join(dir, "a", "b")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "result.json"), []byte(`{"id": "b", "mode": "explore", "status": "done"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"../x", "a/b", "..", ".", "-foo", "a b", strings.Repeat("a", 81)} {
+		if r, err := Load(bad); err == nil {
+			t.Errorf("Load(%q) = %+v, want an error", bad, r)
+		} else if !strings.Contains(err.Error(), "no run") {
+			t.Errorf("Load(%q): %v", bad, err)
+		}
+	}
+	// a valid id still loads
+	if err := Save(&Record{ID: "ok-run.1_x", Mode: types.ModeExplore, Status: types.StatusDone, Created: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load("ok-run.1_x"); err != nil {
+		t.Errorf("Load of a valid id: %v", err)
 	}
 }
 
@@ -162,52 +208,70 @@ func TestSaveUniqueTempFile(t *testing.T) {
 	}
 }
 
-// TestSaveLoadHitTimeLimit is the round trip of a record that hit the time limit after
-// reporting a status: the status and the limit are two separate fields, and the file
-// writes the new form, not the old "<status>, hit the time limit" text.
-func TestSaveLoadHitTimeLimit(t *testing.T) {
+// TestSaveLoadLimit is the round trip of a record that hit a limit after reporting a
+// status: the status and the limit are two separate fields, and the file writes the
+// new form — not the old "<status>, hit the time limit" text or hit_time_limit field.
+func TestSaveLoadLimit(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	if err := Save(&Record{ID: "limit", Mode: types.ModeExplore, Status: types.StatusDone, HitTimeLimit: true, Created: 1}); err != nil {
+	if err := Save(&Record{ID: "limit", Mode: types.ModeExplore, Status: types.StatusDone, Limit: types.LimitTime, Created: 1}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(runsDir(t), "limit", "result.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), `"hit_time_limit": true`) || strings.Contains(string(data), "hit the time limit") {
+	if !strings.Contains(string(data), `"limit": "time"`) || strings.Contains(string(data), "hit the time limit") || strings.Contains(string(data), "hit_time_limit") {
 		t.Errorf("written record is not the new form: %s", data)
 	}
 	got, err := Load("limit")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != types.StatusDone || !got.HitTimeLimit {
-		t.Errorf("loaded: status %q hitTimeLimit %v", got.Status, got.HitTimeLimit)
+	if got.Status != types.StatusDone || got.Limit != types.LimitTime {
+		t.Errorf("loaded: status %q limit %q", got.Status, got.Limit)
+	}
+	// a token limit round-trips too
+	if err := Save(&Record{ID: "toklimit", Mode: types.ModeExplore, Status: types.StatusPartial, Limit: types.LimitTokens, Created: 1}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = Load("toklimit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != types.StatusPartial || got.Limit != types.LimitTokens {
+		t.Errorf("loaded: status %q limit %q", got.Status, got.Limit)
 	}
 }
 
 // TestLoadOldStatusText reads the records an older baton wrote, with the time limit in
-// the status text: "<status>, hit the time limit" becomes that status with HitTimeLimit
-// set, and "timed out" reads as StatusTimedOut.
+// the status text or in a hit_time_limit field: both become that status with Limit set
+// to "time", and "timed out" reads as StatusTimedOut.
 func TestLoadOldStatusText(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	for i, c := range []struct {
-		status  string
-		want    types.Status
-		wantHit bool
+		status    string
+		hitField  bool // the old separate hit_time_limit field
+		want      types.Status
+		wantLimit string
 	}{
-		{"partial, hit the time limit", types.StatusPartial, true},
-		{"done, hit the time limit", types.StatusDone, true},
-		{"blocked, hit the time limit", types.StatusBlocked, true},
-		{"timed out", types.StatusTimedOut, false},
-		{"done", types.StatusDone, false},
+		{"partial, hit the time limit", false, types.StatusPartial, types.LimitTime},
+		{"done, hit the time limit", false, types.StatusDone, types.LimitTime},
+		{"blocked, hit the time limit", false, types.StatusBlocked, types.LimitTime},
+		{"timed out", false, types.StatusTimedOut, ""},
+		{"done", false, types.StatusDone, ""},
+		{"done", true, types.StatusDone, types.LimitTime},
+		{"partial", true, types.StatusPartial, types.LimitTime},
 	} {
 		id := fmt.Sprintf("old-%d", i)
 		dir := filepath.Join(runsDir(t), id)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		data := fmt.Sprintf(`{"id": %q, "mode": "explore", "status": %q}`, id, c.status)
+		data := fmt.Sprintf(`{"id": %q, "mode": "explore", "status": %q`, id, c.status)
+		if c.hitField {
+			data += `, "hit_time_limit": true`
+		}
+		data += `}`
 		if err := os.WriteFile(filepath.Join(dir, "result.json"), []byte(data), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -215,34 +279,37 @@ func TestLoadOldStatusText(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Status != c.want || got.HitTimeLimit != c.wantHit {
-			t.Errorf("status %q: loaded status %q hitTimeLimit %v, want %q %v", c.status, got.Status, got.HitTimeLimit, c.want, c.wantHit)
+		if got.Status != c.want || got.Limit != c.wantLimit {
+			t.Errorf("status %q hitField %v: loaded status %q limit %q, want %q %q", c.status, c.hitField, got.Status, got.Limit, c.want, c.wantLimit)
 		}
 	}
 }
 
 // TestStatusText is the display form list and the printed result use: "<status>, hit
-// the time limit" for a run that reported a status and then hit the limit, the status
-// alone otherwise.
+// the time/token/turn limit" for a run that reported a status and then hit that limit,
+// the status alone otherwise.
 func TestStatusText(t *testing.T) {
 	for _, c := range []struct {
 		status types.Status
-		hit    bool
+		limit  string
 		want   string
 	}{
-		{types.StatusDone, false, "done"},
-		{types.StatusDone, true, "done, hit the time limit"},
-		{types.StatusPartial, false, "partial"},
-		{types.StatusPartial, true, "partial, hit the time limit"},
-		{types.StatusBlocked, true, "blocked, hit the time limit"},
-		{types.StatusFailed, false, "failed"},
-		{types.StatusUnknown, false, "unknown"},
-		{types.StatusTimedOut, false, "timed out"},
-		{types.StatusFailed, true, "failed"}, // the suffix only follows a reported status
-		{"", false, ""},
+		{types.StatusDone, "", "done"},
+		{types.StatusDone, types.LimitTime, "done, hit the time limit"},
+		{types.StatusPartial, "", "partial"},
+		{types.StatusPartial, types.LimitTime, "partial, hit the time limit"},
+		{types.StatusPartial, types.LimitTokens, "partial, hit the token limit"},
+		{types.StatusPartial, types.LimitTurns, "partial, hit the turn limit"},
+		{types.StatusBlocked, types.LimitTokens, "blocked, hit the token limit"},
+		{types.StatusFailed, "", "failed"},
+		{types.StatusUnknown, "", "unknown"},
+		{types.StatusTimedOut, "", "timed out"},
+		{types.StatusTimedOut, types.LimitTime, "timed out"}, // the suffix only follows a reported status
+		{types.StatusFailed, types.LimitTime, "failed"},
+		{"", "", ""},
 	} {
-		if got := StatusText(c.status, c.hit); got != c.want {
-			t.Errorf("StatusText(%q, %v) = %q, want %q", c.status, c.hit, got, c.want)
+		if got := StatusText(c.status, c.limit); got != c.want {
+			t.Errorf("StatusText(%q, %q) = %q, want %q", c.status, c.limit, got, c.want)
 		}
 	}
 }

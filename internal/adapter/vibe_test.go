@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,28 +24,82 @@ func TestStatusParsing(t *testing.T) {
 		code      int
 		out       string
 		want      types.Status
-		wantLimit bool
+		wantLimit string
 	}{
-		{"status done", 0, "report\nSTATUS: done\n", types.StatusDone, false},
-		{"status partial bold", 0, "report\n**STATUS:** partial\n", types.StatusPartial, false},
-		{"status blocked lowercase", 0, "status: blocked", types.StatusBlocked, false},
-		{"status bold value", 0, "STATUS: **done**", types.StatusDone, false},
-		{"status done with final period", 0, "report\nSTATUS: done.\n", types.StatusDone, false},
-		{"status bold with final period", 0, "report\n**STATUS: done**.\n", types.StatusDone, false},
-		{"status done-ish is not done", 0, "report\nSTATUS: done-ish\n", types.StatusUnknown, false},
-		{"status done extra word is not done", 0, "report\nSTATUS: done deal\n", types.StatusUnknown, false},
-		{"last status wins", 0, "STATUS: done\nmore\nSTATUS: partial\n", types.StatusPartial, false},
-		{"no status exit 0", 0, "just a report\n", types.StatusUnknown, false},
-		{"no status exit 1", 1, "just a report\n", types.StatusFailed, false},
-		{"empty report exit 0", 0, "", types.StatusFailed, false},
-		{"exit 3 with status", 3, "report\nSTATUS: done\n", types.StatusDone, true},
-		{"exit 3 no status", 3, "report\n", types.StatusTimedOut, false},
-		{"exit 3 empty report", 3, "", types.StatusTimedOut, false},
+		{"status done", 0, "report\nSTATUS: done\n", types.StatusDone, ""},
+		{"status partial bold", 0, "report\n**STATUS:** partial\n", types.StatusPartial, ""},
+		{"status blocked lowercase", 0, "status: blocked", types.StatusBlocked, ""},
+		{"status bold value", 0, "STATUS: **done**", types.StatusDone, ""},
+		{"status done with final period", 0, "report\nSTATUS: done.\n", types.StatusDone, ""},
+		{"status bold with final period", 0, "report\n**STATUS: done**.\n", types.StatusDone, ""},
+		{"status done-ish is not done", 0, "report\nSTATUS: done-ish\n", types.StatusUnknown, ""},
+		{"status done extra word is not done", 0, "report\nSTATUS: done deal\n", types.StatusUnknown, ""},
+		{"last status wins", 0, "STATUS: done\nmore\nSTATUS: partial\n", types.StatusPartial, ""},
+		{"no status exit 0", 0, "just a report\n", types.StatusUnknown, ""},
+		{"no status exit 1", 1, "just a report\n", types.StatusFailed, ""},
+		{"empty report exit 0", 0, "", types.StatusFailed, ""},
+		{"exit 3 with status", 3, "report\nSTATUS: done\n", types.StatusDone, types.LimitTime},
+		{"exit 3 no status", 3, "report\n", types.StatusTimedOut, types.LimitTime},
+		{"exit 3 empty report", 3, "", types.StatusTimedOut, types.LimitTime},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			oc := (vibe{}).ParseOutcome(tc.code, tc.out, dir, stderr)
-			if oc.Status != tc.want || oc.HitTimeLimit != tc.wantLimit {
-				t.Errorf("status %q hitTimeLimit %v, want %q %v", oc.Status, oc.HitTimeLimit, tc.want, tc.wantLimit)
+			if oc.Status != tc.want || oc.Limit != tc.wantLimit {
+				t.Errorf("status %q limit %q, want %q %q", oc.Status, oc.Limit, tc.want, tc.wantLimit)
+			}
+		})
+	}
+}
+
+// TestVibeLimitOutcome is robustness C2 item 7: vibe exits 3 for any of its limits, so
+// which limit was hit is read from the export's outcome — time_limit, token_limit,
+// turn_limit — and recorded; an outcome that names no limit (or no export) falls back
+// to the old assumption, the time limit.
+func TestVibeLimitOutcome(t *testing.T) {
+	dir := t.TempDir()
+	stderr := filepath.Join(dir, "stderr.log")
+	if err := os.WriteFile(stderr, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exp := filepath.Join(dir, "export")
+	if err := os.MkdirAll(exp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exportJSON := filepath.Join(exp, "export.json")
+	write := func(outcome string) {
+		t.Helper()
+		if outcome == "" {
+			os.Remove(exportJSON) // no export at all
+			return
+		}
+		text := fmt.Sprintf(`{"usage": null, "outcome": %q}`, outcome)
+		if err := os.WriteFile(exportJSON, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		outcome   string
+		code      int
+		out       string
+		want      types.Status
+		wantLimit string
+	}{
+		{"time limit, status kept", "time_limit", 3, "r\nSTATUS: partial\n", types.StatusPartial, types.LimitTime},
+		{"token limit, status kept", "token_limit", 3, "r\nSTATUS: partial\n", types.StatusPartial, types.LimitTokens},
+		{"turn limit, status kept", "turn_limit", 3, "r\nSTATUS: done\n", types.StatusDone, types.LimitTurns},
+		{"token limit, no status", "token_limit", 3, "r\n", types.StatusTimedOut, types.LimitTokens},
+		{"turn limit, empty report", "turn_limit", 3, "", types.StatusTimedOut, types.LimitTurns},
+		{"finished names no limit", "finished", 3, "r\nSTATUS: partial\n", types.StatusPartial, types.LimitTime},
+		{"config error names no limit", "config_error", 3, "r\nSTATUS: partial\n", types.StatusPartial, types.LimitTime},
+		{"no export at all", "", 3, "r\nSTATUS: partial\n", types.StatusPartial, types.LimitTime},
+		{"exit 0 is not a limit exit", "token_limit", 0, "r\nSTATUS: done\n", types.StatusDone, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(tc.outcome)
+			oc := (vibe{}).ParseOutcome(tc.code, tc.out, exp, stderr)
+			if oc.Status != tc.want || oc.Limit != tc.wantLimit {
+				t.Errorf("status %q limit %q, want %q %q", oc.Status, oc.Limit, tc.want, tc.wantLimit)
 			}
 		})
 	}

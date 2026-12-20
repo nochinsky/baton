@@ -396,6 +396,53 @@ func TestCommitEditsRefusesChangedGitFile(t *testing.T) {
 	Clean(&run.Record{Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch}, false)
 }
 
+// TestMissingWorktreeIsNotTampering is robustness C2 item 5: a worktree (or its .git
+// file) that does not exist is reported as gone — cleaned or deleted by hand — not as
+// a changed .git file, by every checkGitDir caller.
+func TestMissingWorktreeIsNotTampering(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	repo := newRepo(t)
+	tree, err := Create(repo, "0101-010101-gone", "mistral", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := &run.Record{
+		ID: "0101-010101-gone", Mode: types.ModeWrite, Worker: "mistral",
+		Repo: repo, Branch: tree.Branch, Worktree: tree.Worktree,
+		Title: "test", Start: tree.Start, Rounds: 1,
+	}
+	callers := map[string]func() error{
+		"Diff":        func() error { _, err := Diff(res); return err },
+		"DiffPaths":   func() error { _, err := DiffPaths(res, []string{"a.txt"}); return err },
+		"CommitEdits": func() error { return CommitEdits(res, "mistral") },
+		"Apply":       func() error { return Apply(res) },
+	}
+	// the whole worktree deleted by hand, as a clean would leave it
+	if err := os.RemoveAll(tree.Worktree); err != nil {
+		t.Fatal(err)
+	}
+	for name, fn := range callers {
+		if err := fn(); err == nil || !strings.Contains(err.Error(), "the worktree is gone (cleaned or deleted)") {
+			t.Errorf("%s with a missing worktree: %v", name, err)
+		}
+	}
+	// the worktree directory exists but its .git file is gone: the same message
+	tree2, err := Create(repo, "0101-010101-gone2", "mistral", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Worktree = tree2.Worktree
+	res.Branch = tree2.Branch
+	if err := os.Remove(filepath.Join(tree2.Worktree, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	for name, fn := range callers {
+		if err := fn(); err == nil || !strings.Contains(err.Error(), "the worktree is gone (cleaned or deleted)") {
+			t.Errorf("%s with a missing .git file: %v", name, err)
+		}
+	}
+}
+
 // TestCommitEditsRunsNoHooks is fix 1's defence in depth: every git run in a worktree
 // gets -c core.hooksPath=/dev/null, so a post-commit hook (which --no-verify does not
 // skip) never runs on the host.

@@ -68,18 +68,22 @@ type Usage struct {
 // Outcome is what a run produced, as the adapter reads it from the CLI's exit code,
 // stdout and export.
 type Outcome struct {
-	Report       string       // the CLI's stdout, trimmed
-	Status       types.Status // done, partial, blocked, failed, unknown, timed out
-	HitTimeLimit bool         // the run hit the time limit after reporting a status
-	Usage        *Usage       // nil when the CLI reported no usage
-	Error        string       // on failure: the last lines of stderr
-	Transient    bool         // the failure is transient (e.g. the OS keyring timed out): worth one retry
+	Report    string       // the CLI's stdout, trimmed
+	Status    types.Status // done, partial, blocked, failed, unknown, timed out
+	Limit     string       // which limit the run hit: types.LimitTime, LimitTokens, LimitTurns; "" when none
+	Usage     *Usage       // nil when the CLI reported no usage
+	Error     string       // on failure: the last lines of stderr
+	Transient bool         // the failure is transient (e.g. the OS keyring timed out): worth one retry
 }
 
 // An Adapter is one worker CLI.
 type Adapter interface {
 	// Name is the CLI's binary name on PATH, e.g. "vibe".
 	Name() string
+	// Budgets reports which of the --max-turns / --max-tokens budget flags the CLI
+	// honours. A flag the CLI ignores is reported to the user on stderr rather than
+	// silently dropped; the time limit is always baton's own.
+	Budgets() (turns, tokens bool)
 	// Argv builds the CLI's argv (without the binary) for a run and reports whether the
 	// prompt goes on the command's stdin (a prompt can be too long for one argv string)
 	// rather than in an argv flag.

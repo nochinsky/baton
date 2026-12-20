@@ -93,15 +93,27 @@ func gitApply(dir string, patch []byte) error {
 	return nil
 }
 
+// errWorktreeGone is what checkGitDir returns when the worktree or its .git file does
+// not exist: the run was cleaned or the worktree was deleted by hand, which is not
+// tampering. Its callers propagate it as their own error.
+var errWorktreeGone = errors.New("the worktree is gone (cleaned or deleted)")
+
 // checkGitDir refuses to run git in a worktree whose .git file was changed. A worker
 // could repoint the file at a gitdir it controls, and host git would then run that
 // gitdir's hooks or fsmonitor. The file must still be the regular file `git worktree
-// add` wrote, whose gitdir is <the repo's git common dir>/worktrees/<name>.
+// add` wrote, whose gitdir is <the repo's git common dir>/worktrees/<name>. A worktree
+// (or .git file) that does not exist is not tampering: errWorktreeGone says so.
 func checkGitDir(repo, wt string) error {
 	changed := errors.New("the worktree's .git was changed; not running git in it")
 	gitFile := filepath.Join(wt, ".git")
 	info, err := os.Lstat(gitFile)
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil {
+		if os.IsNotExist(err) {
+			return errWorktreeGone
+		}
+		return changed
+	}
+	if !info.Mode().IsRegular() {
 		return changed
 	}
 	data, err := os.ReadFile(gitFile)

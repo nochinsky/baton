@@ -137,6 +137,15 @@ func runWorker(req runRequest) (string, error) {
 	if req.budget.timeLimit != 0 {
 		seconds = req.budget.timeLimit
 	}
+	// A budget flag the worker's CLI ignores is said, not silent. Defaults that were
+	// not passed explicitly print nothing.
+	turnsOK, tokensOK := req.adapter.Budgets()
+	if req.budget.maxTurns != 0 && !turnsOK {
+		fmt.Fprintf(os.Stderr, "baton: %s (%s) has no turn limit; only --time-limit applies\n", req.worker.Name, req.adapter.Name())
+	}
+	if req.budget.maxTokens != 0 && !tokensOK {
+		fmt.Fprintf(os.Stderr, "baton: %s (%s) has no token limit; only --time-limit applies\n", req.worker.Name, req.adapter.Name())
+	}
 	model := req.budget.model
 	if model == "" {
 		model = req.worker.Model
@@ -251,8 +260,9 @@ func runWorker(req runRequest) (string, error) {
 		if result.deadline {
 			// Baton's own deadline fired: the run hit the time limit, whatever the
 			// adapter parsed from the exit code. A reported status is kept and the
-			// limit recorded separately; no STATUS line means the run timed out.
-			result.outcome.Status, result.outcome.HitTimeLimit = result.outcome.Status.WithTimeLimit()
+			// limit recorded; no STATUS line means the run timed out.
+			result.outcome.Status = result.outcome.Status.WithLimit()
+			result.outcome.Limit = types.LimitTime
 		}
 		return result, nil
 	}
@@ -285,14 +295,17 @@ func runWorker(req runRequest) (string, error) {
 	}
 	req.res.Rounds = rnd
 	req.res.Status = final.outcome.Status
-	req.res.HitTimeLimit = final.outcome.HitTimeLimit
+	req.res.Limit = final.outcome.Limit
 	req.res.Exit = final.code
 	// Seconds sums the attempts' running times: the wait for a slot and the wait
 	// before a retry are not running time.
 	req.res.Seconds = int(math.Round(running))
 	req.res.Usage = final.outcome.Usage
 	req.res.Report = filepath.Join(d, "report.md")
-	if final.outcome.Status == types.StatusFailed {
+	// The error is kept whenever the outcome has one, not only when the status is
+	// failed: a worker that failed and then hung past the limit reads "timed out"
+	// but must keep the failure text.
+	if final.outcome.Error != "" {
 		req.res.Error = final.outcome.Error
 	}
 	return report, nil

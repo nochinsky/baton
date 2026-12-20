@@ -17,6 +17,10 @@ func init() { register("agy", agy{}) }
 
 func (agy) Name() string { return "agy" }
 
+// Budgets is agy's budget flags: it has no turn or token limit flags, so both are
+// ignored (the time limit is baton's own).
+func (agy) Budgets() (bool, bool) { return false, false }
+
 // Argv builds the agy argv for a run. agy does not read the prompt from stdin, and a
 // long prompt can't go in one argv string, so -p= carries a short pointer to the prompt
 // file instead (the = form is required: -p takes the next argument as its value). The
