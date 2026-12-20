@@ -59,9 +59,41 @@ func TestOpencodeArgv(t *testing.T) {
 	}
 }
 
+// TestOpencodeSandboxXDG: with the XDG base directories set, the data dir, the state
+// dir opencode creates at start, and the user's cache are taken from them; the state dir
+// is created on the host, since opencode exits when it cannot create it in the sandbox.
+func TestOpencodeSandboxXDG(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	data, state, cache := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("XDG_DATA_HOME", data)
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	if err := os.MkdirAll(filepath.Join(cache, "opencode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	needs, err := (opencode{}).Sandbox(Run{OutputDir: out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(needs.RW, []string{filepath.Join(data, "opencode")}) {
+		t.Errorf("rw: %v", needs.RW)
+	}
+	if info, err := os.Stat(filepath.Join(state, "opencode")); err != nil || !info.IsDir() {
+		t.Errorf("state dir not created: %v", err)
+	}
+	want := []Mount{{Src: filepath.Join(cache, "opencode"), Dst: filepath.Join(out, "cache", "opencode")}}
+	if !reflect.DeepEqual(needs.Mounts, want) {
+		t.Errorf("mounts:\n got %+v\nwant %+v", needs.Mounts, want)
+	}
+}
+
 func TestOpencodeSandboxNeeds(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
 	out := t.TempDir()
 	needs, err := (opencode{}).Sandbox(Run{OutputDir: out})
 	if err != nil {
@@ -74,6 +106,10 @@ func TestOpencodeSandboxNeeds(t *testing.T) {
 	}
 	if !reflect.DeepEqual(needs.RW, []string{dataDir}) {
 		t.Errorf("rw: %v", needs.RW)
+	}
+	// the state dir opencode creates at start exists, and is not writable
+	if info, err := os.Stat(filepath.Join(home, ".local", "state", "opencode")); err != nil || !info.IsDir() {
+		t.Errorf("state dir not created: %v", err)
 	}
 	// the cache lives under the run's output dir, not in the user's real cache
 	cacheDir := filepath.Join(out, "cache")

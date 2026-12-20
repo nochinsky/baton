@@ -65,19 +65,25 @@ func (opencode) Lead(l LeadRun) ([]string, map[string]string, error) {
 }
 
 // Sandbox gives opencode its data directory writable at the same path: its sessions
-// database lives in ~/.local/share/opencode, created here when missing (the sandbox's
-// read-only filesystem could not create it). Its package cache must not be writable — a
-// worker could plant code the user's own opencode runs later — so XDG_CACHE_HOME points
-// at a directory under the run's export dir, created here, and the user's
-// ~/.cache/opencode is mounted read-only at <cache>/opencode when it exists: the run
-// reads the existing cache and its own writes stay in the run's directory.
+// database lives in $XDG_DATA_HOME/opencode (~/.local/share/opencode), created here when
+// missing (the sandbox's read-only filesystem could not create it). opencode also
+// creates $XDG_STATE_HOME/opencode (~/.local/state/opencode) at start and exits when it
+// cannot, so that is created here too; it stays read-only. Its package cache must not
+// be writable — a worker could plant code the user's own opencode runs later — so
+// XDG_CACHE_HOME points at a directory under the run's export dir, created here, and the
+// user's own opencode cache is mounted read-only at <cache>/opencode when it exists:
+// the run reads the existing cache and its own writes stay in the run's directory.
 func (opencode) Sandbox(r Run) (Needs, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return Needs{}, err
 	}
-	dataDir := filepath.Join(home, ".local", "share", "opencode")
+	dataDir := filepath.Join(xdgDir("XDG_DATA_HOME", home, ".local/share"), "opencode")
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return Needs{}, err
+	}
+	stateDir := filepath.Join(xdgDir("XDG_STATE_HOME", home, ".local/state"), "opencode")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
 		return Needs{}, err
 	}
 	cacheDir := filepath.Join(r.OutputDir, "cache")
@@ -85,7 +91,7 @@ func (opencode) Sandbox(r Run) (Needs, error) {
 		return Needs{}, err
 	}
 	needs := Needs{RW: []string{dataDir}, Env: map[string]string{"XDG_CACHE_HOME": cacheDir}}
-	userCache := filepath.Join(home, ".cache", "opencode")
+	userCache := filepath.Join(xdgDir("XDG_CACHE_HOME", home, ".cache"), "opencode")
 	if _, err := os.Stat(userCache); err == nil {
 		needs.Mounts = append(needs.Mounts, Mount{Src: userCache, Dst: filepath.Join(cacheDir, "opencode")})
 	}
@@ -281,4 +287,13 @@ func opencodeErrorMessage(raw json.RawMessage) string {
 		return buf.String()
 	}
 	return string(raw)
+}
+
+// xdgDir is the XDG base directory named by env, or home/def when env is unset or not
+// absolute (as the XDG spec says to ignore a relative path).
+func xdgDir(env, home, def string) string {
+	if d := os.Getenv(env); filepath.IsAbs(d) {
+		return d
+	}
+	return filepath.Join(home, def)
 }
