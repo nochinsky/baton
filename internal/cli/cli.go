@@ -12,6 +12,7 @@
 //	baton review ID [--by WORKER]
 //	baton show ID | diff ID | apply ID [--keep] | clean ID [--keep-branch] | list
 //	baton watch [--once] [--interval S]   live view of running workers, for a second terminal
+//	baton usage [--days N] [--worker NAME]   tokens, cost and runs per worker per day
 //	baton workers
 //	baton doctor [--probe]
 //	baton help
@@ -70,6 +71,10 @@ commands:
   clean ID [--keep-branch] remove the worktree (and the branch)
   list                     recent runs
   watch [--once] [--interval S]    live view of running workers (a second terminal)
+  usage [--days N] [--worker NAME]
+                       tokens, cost and runs per worker per day; a record holds only the
+                       final attempt's usage (a transient retry's first attempt is not
+                       counted)
   workers                  one line per worker: name, cli, model, tier, parallel, args
   doctor [--probe]         check the config, git, bwrap and each worker's CLI;
                            --probe also runs a tiny real task on every worker
@@ -163,6 +168,8 @@ func Main(args []string) int {
 		err = cmdList(rest)
 	case "watch":
 		err = cmdWatch(rest)
+	case "usage":
+		err = cmdUsage(rest)
 	case "workers":
 		err = cmdWorkers(cfg, rest)
 	case "setup":
