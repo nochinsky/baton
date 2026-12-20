@@ -339,6 +339,25 @@ func TestExploreFailedRun(t *testing.T) {
 	}
 }
 
+// TestWriteCommitFailureSavesFailed: when committing the worker's edits fails (here a
+// tampered .git), the record is saved as failed, not left with no status, which would
+// read as running forever.
+func TestWriteCommitFailureSavesFailed(t *testing.T) {
+	state := setup(t)
+	repo := newRepo(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Break git\nDo it.\n")
+	t.Setenv("BATON_FAKE_BREAK_GIT", "1")
+	_, stderr, code := runMain(t, "write", "--task", task, "--repo", repo)
+	if code == 0 || !strings.Contains(stderr, ".git was changed") {
+		t.Fatalf("code %d, stderr %s", code, stderr)
+	}
+	res := loadResult(t, state, runID(t, state))
+	if res["status"] != "failed" || !strings.Contains(fmt.Sprint(res["error"]), ".git was changed") {
+		t.Errorf("record: %v", res)
+	}
+}
+
 func TestWriteDiffApply(t *testing.T) {
 	state := setup(t)
 	repo := newRepo(t)

@@ -63,7 +63,7 @@ func TestClaimID(t *testing.T) {
 	if _, err := ClaimID("my-run.1_x", "task"); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Errorf("re-claim: %v", err)
 	}
-	for _, bad := range []string{"a/b", "a b", strings.Repeat("a", 81), "-foo", "-", "--x", ".", "..", "../x"} {
+	for _, bad := range []string{"a/b", "a b", strings.Repeat("a", 81), "-foo", "-", "--x", ".", "..", "../x", ".foo", "a..b", "foo.lock", "foo."} {
 		if _, err := ClaimID(bad, "task"); err == nil {
 			t.Errorf("claim %q: expected error", bad)
 		}

@@ -443,8 +443,8 @@ func Diff(res *run.Record) ([]byte, error) {
 // review prompt can leave secret-looking files out. No paths means an empty diff, not
 // the whole diff. Paths are literal: --literal-pathspecs keeps glob characters and
 // pathspec magic in a file name from matching other files. Rename detection is off
-// (--no-renames), as in CommitEdits' file list: a rename never pairs a listed path with
-// an unlisted one, so an excluded file's name and content stay out of the diff.
+// (--no-renames), as in CommitEdits' file list: a rename shows up as a deletion and an
+// addition, so the caller must leave out both sides of a secret's rename (Renames).
 func DiffPaths(res *run.Record, paths []string) ([]byte, error) {
 	if err := checkGitDir(res.Repo, res.Worktree); err != nil {
 		return nil, err
@@ -454,6 +454,29 @@ func DiffPaths(res *run.Record, paths []string) ([]byte, error) {
 	}
 	args := append([]string{"--literal-pathspecs", "diff", "--no-renames", res.Start, res.Commit, "--"}, paths...)
 	return gitOut(res.Worktree, args...)
+}
+
+// Renames returns the run's renames (start..commit) as old, new pairs, with git's
+// rename detection on. The changed-file list has it off, so a renamed file shows up as
+// two unrelated paths; a review prompt that leaves out a secret-looking path needs the
+// pairs to leave out its new name too, whose added lines carry the whole content.
+func Renames(res *run.Record) ([][2]string, error) {
+	if err := checkGitDir(res.Repo, res.Worktree); err != nil {
+		return nil, err
+	}
+	out, err := gitOut(res.Worktree, "diff", "-M", "-z", "--name-status", "--diff-filter=R", res.Start, res.Commit)
+	if err != nil {
+		return nil, err
+	}
+	// -z output: "R<score>\0old\0new\0" per rename
+	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	var pairs [][2]string
+	for i := 0; i+2 < len(fields); i += 3 {
+		if strings.HasPrefix(fields[i], "R") {
+			pairs = append(pairs, [2]string{fields[i+1], fields[i+2]})
+		}
+	}
+	return pairs, nil
 }
 
 // Apply puts the run's diff into the repo's working copy, unstaged and uncommitted. It

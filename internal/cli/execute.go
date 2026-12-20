@@ -704,10 +704,12 @@ func finishWrite(cfg config.Config, res *run.Record, worker, report string, revi
 	return presentWrite(cfg, res, report, review, by)
 }
 
-// commitWrite commits the worker's edits to the run's branch and saves the record.
+// commitWrite commits the worker's edits to the run's branch and saves the record; when
+// the commit fails, the record is saved as failed.
 func commitWrite(res *run.Record, worker string) error {
 	if err := worktree.CommitEdits(res, worker); err != nil {
-		return err
+		// Saved as failed: a record with no status reads as still running, forever.
+		return failRun(res, err)
 	}
 	return run.Save(res)
 }

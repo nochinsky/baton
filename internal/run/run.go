@@ -194,15 +194,16 @@ func NewID(task string) (string, error) {
 	return "", fmt.Errorf("could not allocate a run id")
 }
 
-var idRE = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]{0,79}$`)
+var idRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,79}$`)
 
 // ValidID reports whether id is a run id: the pattern ClaimID enforces — a letter,
-// digit, '.' or '_' first (so an id never starts with '-', which no command could
-// address), then letters, digits, '.', '_' and '-', at most 80 characters — and not
-// "." or "..", which the pattern alone would allow but which point outside the runs
-// directory (ClaimID can never create them: the mkdir fails with "exists").
+// digit or '_' first (so an id never starts with '-', which no command could address,
+// or '.', which also rules out "." and ".."), then letters, digits, '.', '_' and '-', at
+// most 80 characters — and, since a write run's branch is baton/<worker>/<id>, nothing
+// git refuses in a branch name: no "..", no trailing '.', no ".lock" ending.
 func ValidID(id string) bool {
-	return id != "." && id != ".." && idRE.MatchString(id)
+	return idRE.MatchString(id) && !strings.Contains(id, "..") &&
+		!strings.HasSuffix(id, ".") && !strings.HasSuffix(id, ".lock")
 }
 
 // ClaimID claims the requested id, or allocates a fresh one when none was requested.

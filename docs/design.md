@@ -159,7 +159,7 @@ linked in; build leftovers (`__pycache__`, `*.pyc`, tool caches) are never commi
 
 - Interactive lead: how each CLI takes baton's guide without editing the user's own config
   files. Found so far (CLI help, and a real run where marked):
-  - Claude Code: `--append-system-prompt-file FILE`.
+  - Claude Code: `--append-system-prompt TEXT` (verified: followed in a run).
   - Codex: `-c developer_instructions="..."` (verified: followed in a run).
   - opencode: `OPENCODE_CONFIG_CONTENT='{"instructions":["FILE"]}'` in the environment
     (verified: followed in a run).

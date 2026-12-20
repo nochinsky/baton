@@ -85,6 +85,10 @@ func fakeVibe(args []string) int {
 			f.WriteString("written by the fake worker\n")
 			f.Close()
 		}
+		if os.Getenv("BATON_FAKE_BREAK_GIT") != "" {
+			// a worker that tampers with its worktree's .git: the commit must refuse
+			os.WriteFile(filepath.Join(workdir, ".git"), []byte("gitdir: /elsewhere\n"), 0o644)
+		}
 	}
 	fmt.Println("fake report: investigated the code")
 	fmt.Println("fake report: found nothing surprising")

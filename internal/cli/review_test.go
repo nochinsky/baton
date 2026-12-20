@@ -267,8 +267,13 @@ func TestBuildReviewPromptExcludesRenamedSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(prompt, "look like secrets: .env") {
-		t.Errorf("prompt doesn't name .env as left out:\n%s", prompt)
+	if !strings.Contains(prompt, "renamed to or from them): .env, config.txt") &&
+		!strings.Contains(prompt, "renamed to or from them): config.txt, .env") {
+		t.Errorf("prompt doesn't name .env and config.txt as left out:\n%s", prompt)
+	}
+	// the content must not come in under the new name either
+	if strings.Contains(prompt, "SECRET=1") {
+		t.Errorf("the renamed secret's content is in the prompt:\n%s", prompt)
 	}
 }
 

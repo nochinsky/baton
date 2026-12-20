@@ -131,9 +131,28 @@ func buildReviewPrompt(author *run.Record, task string) (string, error) {
 			len(diff), author.Start, author.Commit, author.Worktree)
 		return b.String(), nil
 	}
-	var included, excluded []string
+	leaveOut := map[string]bool{}
 	for _, f := range author.Files {
 		if secretRE.MatchString(f) {
+			leaveOut[f] = true
+		}
+	}
+	if len(leaveOut) > 0 {
+		// A secret renamed to an innocent name (or the reverse) carries its whole
+		// content under the other name: leave out both sides.
+		renames, err := worktree.Renames(author)
+		if err != nil {
+			return "", err
+		}
+		for _, r := range renames {
+			if leaveOut[r[0]] || leaveOut[r[1]] || secretRE.MatchString(r[0]) || secretRE.MatchString(r[1]) {
+				leaveOut[r[0]], leaveOut[r[1]] = true, true
+			}
+		}
+	}
+	var included, excluded []string
+	for _, f := range author.Files {
+		if leaveOut[f] {
 			excluded = append(excluded, f)
 		} else {
 			included = append(included, f)
@@ -148,7 +167,7 @@ func buildReviewPrompt(author *run.Record, task string) (string, error) {
 		return "", err
 	}
 	b.Write(filtered)
-	fmt.Fprintf(&b, "\n\n[Left out of the diff above because the paths look like secrets: %s]\n", strings.Join(excluded, ", "))
+	fmt.Fprintf(&b, "\n\n[Left out of the diff above because the paths look like secrets (or a secret was renamed to or from them): %s]\n", strings.Join(excluded, ", "))
 	return b.String(), nil
 }
 
