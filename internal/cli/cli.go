@@ -1,5 +1,6 @@
 // Package cli is baton's command line.
 //
+//	baton setup
 //	baton explore --task SPEC.md [--to WORKER] [--dir DIR] [--add-dir DIR]... [budget flags]
 //	baton write --task SPEC.md --repo REPO [--to WORKER] [--base REF] [--review] [budget flags]
 //	baton write --continue ID --task MORE.md [budget flags]
@@ -34,6 +35,7 @@ sandbox: read-only for explore, its own git worktree for write. Nothing reaches 
 working copy until ` + "`baton apply`" + `.
 
 commands:
+  setup                    find the agent CLIs on PATH and write config.toml with one worker per CLI found
   explore --task SPEC.md [--to WORKER] [--dir DIR] [--add-dir DIR]... [budget flags]
       read-only research or triage; prints the worker's report
   write --task SPEC.md --repo REPO [--to WORKER] [--base REF] [--review] [--by WORKER] [budget flags]
@@ -122,6 +124,8 @@ func Main(args []string) int {
 		err = cmdList(rest)
 	case "workers":
 		err = cmdWorkers(cfg, rest)
+	case "setup":
+		err = cmdSetup(cfg, rest)
 	case "doctor":
 		err = cmdDoctor(rest)
 	default:

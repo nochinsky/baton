@@ -1,0 +1,119 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/nochinsky/baton/internal/adapter"
+	"github.com/nochinsky/baton/internal/config"
+)
+
+// setupParallel is the parallel count `baton setup` gives every worker it writes.
+const setupParallel = 2
+
+// cmdSetup finds the known agent CLIs on PATH and writes config.toml (the file
+// config.Load reads) with one worker per CLI found, named after the CLI: tier cheap
+// for vibe, scarce for the others. An existing config file is never overwritten: it
+// prints the workers it would add that are not configured yet (by cli) and exits 1.
+// Main loads the config first, so cfg is the existing file's config when there is one.
+func cmdSetup(cfg config.Config, args []string) error {
+	if len(args) > 0 {
+		return usageError{"setup takes no arguments"}
+	}
+	var found []string
+	for _, name := range adapter.Names() {
+		a, err := adapter.For(name)
+		if err != nil {
+			return err
+		}
+		if _, err := exec.LookPath(a.Name()); err == nil {
+			found = append(found, name)
+		}
+	}
+	if len(found) == 0 {
+		return fmt.Errorf("no known agent CLIs found on PATH (looked for %s)", strings.Join(adapter.Names(), ", "))
+	}
+	path := filepath.Join(config.Dir(), "config.toml")
+	_, statErr := os.Stat(path)
+	switch {
+	case statErr == nil:
+		configured := map[string]bool{}
+		for _, w := range cfg.Workers {
+			configured[w.CLI] = true
+		}
+		var missing []string
+		for _, cli := range found {
+			if !configured[cli] {
+				missing = append(missing, cli)
+			}
+		}
+		if len(missing) == 0 {
+			fmt.Printf("every CLI found on PATH (%s) is already configured in %s\n", strings.Join(found, ", "), path)
+		} else {
+			fmt.Printf("would add these workers (on PATH, not yet configured in %s):\n", path)
+			for _, cli := range missing {
+				fmt.Printf("  %s\n", setupWorkerLine(cli))
+			}
+		}
+		return fmt.Errorf("%s already exists; not overwriting it", path)
+	case !os.IsNotExist(statErr):
+		return statErr
+	}
+	if err := os.MkdirAll(config.Dir(), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, []byte(setupConfigText(found)), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("wrote %s with %d workers:\n", path, len(found))
+	for _, cli := range found {
+		fmt.Printf("  %s\n", setupWorkerLine(cli))
+	}
+	fmt.Println("Set each worker's model and tier in that file (a CLI on a local model is free)," +
+		" then run `baton doctor` to check it.")
+	return nil
+}
+
+// setupWorkerLine describes the worker setup writes (or would add) for a CLI.
+func setupWorkerLine(cli string) string {
+	return fmt.Sprintf("%s (tier %s, parallel %d)", cli, setupTier(cli), setupParallel)
+}
+
+// setupTier is the tier setup gives a CLI's worker: cheap for vibe, scarce for the rest.
+func setupTier(cli string) string {
+	if cli == "vibe" {
+		return "cheap"
+	}
+	return "scarce"
+}
+
+// setupConfigText is the config file `baton setup` writes: a comment block explaining
+// the worker keys, then one [[worker]] entry per CLI found.
+func setupConfigText(clis []string) string {
+	var b strings.Builder
+	b.WriteString("# baton configuration: one [[worker]] entry per agent CLI.\n")
+	b.WriteString("# `baton doctor` checks it, `baton workers` lists it.\n")
+	b.WriteString("#\n")
+	b.WriteString("#   name      what --to and --as take; must match [a-z0-9-]+\n")
+	b.WriteString("#   cli       the adapter that runs the worker: " + strings.Join(adapter.Names(), ", ") + "\n")
+	b.WriteString("#   model     optional: the CLI's own default model otherwise\n")
+	b.WriteString("#   thinking  optional thinking level\n")
+	b.WriteString("#   args      optional extra arguments for the CLI\n")
+	b.WriteString("#   tier      free | cheap | scarce: the order routing tries workers in\n")
+	b.WriteString("#   parallel  how many runs at once, across every lead on the machine\n")
+	b.WriteString("#\n")
+	b.WriteString("# Set each worker's model and tier to what you pay for: a CLI on a local model\n")
+	b.WriteString("# is free. This file was written by `baton setup`: one worker per CLI found on\n")
+	b.WriteString("# PATH, tier cheap for vibe and scarce for the others, parallel 2.\n")
+	b.WriteString("\n")
+	for i, cli := range clis {
+		if i > 0 {
+			b.WriteString("\n")
+		}
+		fmt.Fprintf(&b, "[[worker]]\nname = %q\ncli = %q\ntier = %q\nparallel = %d\n", cli, cli, setupTier(cli), setupParallel)
+	}
+	return b.String()
+}
