@@ -190,7 +190,8 @@ func probeWorker(w config.Worker) probeResult {
 		prompt:  explorePreamble + probeTask,
 		workdir: dir,
 		mode:    types.ModeExplore,
-		budget:  budget{maxTurns: 3, timeLimit: 120},
+		// No turn limit: most CLIs have none, and baton would warn about it.
+		budget: budget{timeLimit: 120},
 	})
 	seconds := int(time.Since(started).Seconds())
 	if err != nil {
