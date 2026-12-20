@@ -3,6 +3,7 @@
 //	baton                            start the lead: your agent CLI, interactive, with the guide
 //	baton [lead] --as WORKER         the same, with a chosen worker
 //	baton guide                      print the lead's guide, for a lead started by hand
+//	baton guide setup                how the lead sets baton up (workers, lead, local models)
 //	baton setup
 //	baton explore --task SPEC.md [--to WORKER] [--dir DIR] [--add-dir DIR]... [budget flags]
 //	baton write --task SPEC.md --repo REPO [--to WORKER] [--base REF] [--review] [budget flags]
@@ -48,6 +49,8 @@ commands:
                            config's lead, else the first worker)
   guide                    print the lead's guide with the current workers table, for a lead
                            started by hand
+  guide setup              how the lead sets baton up: workers, the lead, local models, two
+                           example setups
   setup                    find the agent CLIs on PATH and write config.toml with one worker per CLI found
   explore --task SPEC.md [--to WORKER] [--dir DIR] [--add-dir DIR]... [budget flags]
       read-only research or triage; prints the worker's report

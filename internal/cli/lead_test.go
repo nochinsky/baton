@@ -304,9 +304,23 @@ args = ["--extra"]
 	if !strings.Contains(stdout, "```\nmistral") {
 		t.Errorf("the workers table is not in a code block:\n%.400s", stdout)
 	}
+	// the lead's guide points at the setup guide
+	if !strings.Contains(stdout, "baton guide setup") {
+		t.Error("the guide does not mention `baton guide setup`")
+	}
 	_, _, code = runMain(t, "guide", "extra")
 	if code != 2 {
 		t.Errorf("guide with an argument: code %d", code)
+	}
+	// `baton guide setup` prints the setup guide, with both example setups
+	stdout, _, code = runMain(t, "guide", "setup")
+	if code != 0 {
+		t.Fatalf("guide setup: code %d", code)
+	}
+	for _, want := range []string{"# baton: setting it up", "Subscription stacker", "Local-first", "## Local models"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("guide setup lacks %q", want)
+		}
 	}
 }
 

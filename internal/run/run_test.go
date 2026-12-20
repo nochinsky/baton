@@ -351,14 +351,20 @@ func TestPruneDeletesBranch(t *testing.T) {
 	if err := Save(&Record{ID: "oldgonerepo", Mode: types.ModeWrite, Created: oldSecs, Repo: filepath.Join(state, "gone-repo"), Branch: "baton/mistral/x", Worktree: gone}); err != nil {
 		t.Fatal(err)
 	}
+	// an old write run cleaned with --keep-branch: forgotten, but its branch is the
+	// user's now and stays
+	gitRun(t, repo, "branch", "baton/mistral/kept")
+	if err := Save(&Record{ID: "oldkept", Mode: types.ModeWrite, Created: oldSecs, Repo: repo, Branch: "baton/mistral/kept", Worktree: gone, Cleaned: "worktree"}); err != nil {
+		t.Fatal(err)
+	}
 	Prune()
-	for _, id := range []string{"oldwrite", "oldnobranch", "oldgonerepo"} {
+	for _, id := range []string{"oldwrite", "oldnobranch", "oldgonerepo", "oldkept"} {
 		if _, err := os.Stat(filepath.Join(runsDir(t), id)); !os.IsNotExist(err) {
 			t.Errorf("%s should be pruned", id)
 		}
 	}
-	if out := gitRun(t, repo, "branch", "--list", "baton/*"); strings.TrimSpace(out) != "" {
-		t.Errorf("branch not deleted: %q", out)
+	if out := strings.TrimSpace(gitRun(t, repo, "branch", "--list", "baton/*")); out != "baton/mistral/kept" {
+		t.Errorf("branches left: %q, want only the kept one", out)
 	}
 }
 

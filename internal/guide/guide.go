@@ -9,6 +9,13 @@ import (
 //go:embed guide.md
 var guideMD string
 
+//go:embed setup.md
+var setupMD string
+
+// Setup is the setup guide: how the lead sets baton up, adds workers, changes the lead and
+// points a CLI at a local model, with two example setups. `baton guide setup` prints it.
+func Setup() string { return setupMD }
+
 // Text is the guide with a final section naming the session's workers: the given
 // `baton workers` table in a code block.
 func Text(workers string) string {

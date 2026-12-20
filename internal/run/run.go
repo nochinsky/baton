@@ -339,8 +339,11 @@ func Prune() {
 				continue // the worktree still exists
 			}
 			// The worktree is gone: forget the run and delete its branch in the repo
-			// too, when the repo still exists.
-			deleteBranch(r.Repo, r.Branch)
+			// too, when the repo still exists, unless the user kept it on purpose
+			// (`baton clean --keep-branch` records "worktree": the branch is theirs now).
+			if r.Cleaned != "worktree" {
+				deleteBranch(r.Repo, r.Branch)
+			}
 		}
 		os.RemoveAll(dir)
 	}

@@ -27,8 +27,12 @@ var execLead = syscall.Exec
 // cmdGuide prints the lead's guide with the current workers table: for a lead the user
 // started by hand and tells to read it ("run `baton guide` and follow it").
 func cmdGuide(cfg config.Config, args []string) error {
+	if len(args) == 1 && args[0] == "setup" {
+		fmt.Print(guide.Setup())
+		return nil
+	}
 	if len(args) > 0 {
-		return usageError{"guide takes no arguments"}
+		return usageError{"guide takes no arguments, or `setup`"}
 	}
 	fmt.Print(guide.Text(workersTable(cfg)))
 	return nil

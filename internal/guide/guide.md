@@ -75,9 +75,15 @@ A reviewer's verdict (ship, fix first, rethink) is another opinion to check, not
 - A quota or rate-limit error: that worker is spent for now; move to the next by tier.
 - `timed out` or `partial`: read the report, then `write --continue` with what is left, or
   a smaller task.
-- A worker failing every time: run `baton doctor` and tell the user what it shows (a CLI not
-  signed in, missing, or changed by an update). Don't edit another CLI's config without the
-  user's go-ahead.
+- A worker failing every time: run `baton doctor`, then fix it as `baton guide setup`
+  describes, or tell the user what it shows (a CLI not signed in, missing, or changed by an
+  update). Don't edit another CLI's config without the user's go-ahead.
+
+## Setting baton up
+
+When the user asks you to set up baton, add or remove a worker, change who leads or use a
+local model, run `baton guide setup` and follow it. You can do it all yourself; the user
+only answers what you can't find out.
 
 ## Tell the user
 
