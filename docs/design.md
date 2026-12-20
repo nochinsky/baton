@@ -53,9 +53,10 @@ lead = "claude"               # milestone 5: who `baton lead` starts (default: t
 
 [[worker]]
 name = "mistral"              # what --to and --as take
-cli = "vibe"                  # adapter: vibe, claude; later codex, opencode, agy, ...
+cli = "vibe"                  # adapter: vibe, claude, codex, opencode, agy
 model = "mistral-5-0-flash"   # optional: the CLI's own default otherwise
 thinking = "max"              # optional
+args = []                     # optional extra arguments for the CLI (e.g. ["-p", "local"])
 tier = "cheap"                # free | cheap | scarce: the order routing tries them in
 parallel = 3                  # runs at once, across every lead on the machine
 ```
@@ -90,9 +91,21 @@ on the host in that worktree after the run, so a worker must not be able to poin
 directory of its own, with hooks that would run outside the sandbox. Host-side git in a
 worktree also runs with hooks and fsmonitor turned off.
 
-One known gap: an adapter that needs the session bus (Vibe keeps its sign-in in the keyring)
-gets the whole bus, so that worker could ask the unlocked keyring for other secrets too. Only
-adapters that declare it get the bus. A filtering proxy for the keyring is a possible later fix.
+No worker gets a display (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY` are dropped and
+`BROWSER=false`): a CLI that can't find its sign-in would otherwise open a browser on the
+user's desktop.
+
+Known gaps:
+- An adapter that needs the session bus (Vibe and Antigravity keep their sign-in in the
+  keyring) gets the whole bus, so that worker could ask the unlocked keyring for other secrets
+  too. Only adapters that declare it get the bus. A filtering proxy for the keyring is a
+  possible later fix.
+- Other agent CLIs' config directories (`~/.codex`, `~/.config/opencode`, `~/.vibe`, ...) are
+  readable by every worker, read-only: hiding all but the running CLI's own is a possible
+  later fix. Their tokens are not in the environment, but a CLI that keeps one in a plain file
+  under its config dir exposes it to the other workers.
+- A few CLIs need a data directory writable (opencode's `~/.local/share/opencode`, which
+  also holds its sign-in); a worker of that CLI could change it.
 
 **Worktree.** A write run starts from HEAD plus the current uncommitted changes (or from
 `--base REF`). The worker never commits; baton commits its edits to the branch
@@ -113,9 +126,11 @@ linked in; build leftovers (`__pycache__`, `*.pyc`, tool caches) are never commi
 3. **Review** (done). `baton review ID [--by WORKER]` gives a write run's task and
    diff to another worker, preferring another vendor's CLI, read-only. `write --review` does it
    right after the write.
-4. **Every agent as a worker.** Adapters for Codex, opencode and Antigravity (`agy -p`),
-   each verified for real, sandboxed. (Google no longer lets Gemini CLI sign in with a personal
-   Google account; it points to Antigravity. Gemini CLI with an API key can come later.) `baton setup` finds the installed agents and writes the config.
+4. **Every agent as a worker** (done). Adapters for Codex (a private `CODEX_HOME` per run),
+   opencode and Antigravity (`agy -p`), each verified for real, sandboxed: explore, write and
+   cross-review. Worker `args` (e.g. a Codex profile). (Google no longer lets Gemini CLI sign
+   in with a personal Google account; it points to Antigravity. Gemini CLI with an API key can
+   come later.) `baton setup` finds the installed agents and writes the config.
 5. **Every agent as the lead.** `baton guide` and `baton lead [--as WORKER]`, with a lead
    adapter method for each CLI. The Claude-only mistral-delegate skill and vibe-task are
    retired in favour of `baton guide`.

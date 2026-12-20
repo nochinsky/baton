@@ -19,10 +19,20 @@ Linux only. Needs `git` and `bwrap` (bubblewrap), plus the worker CLIs you use.
 
 ## Workers
 
-Workers are named in `~/.config/baton/config.toml`; `--to` picks one (default: the first):
+A worker is an agent CLI with its settings: Mistral Vibe (`vibe`), Claude Code (`claude`),
+Codex (`codex`), opencode (`opencode`) or Antigravity (`agy`). `baton setup` writes a config
+with one worker per CLI it finds on PATH; edit it from there. `--to` picks a worker (default:
+the first):
 
 ```toml
 # ~/.config/baton/config.toml
+[[worker]]
+name = "mistral"      # Vibe on Mistral's servers, maximum thinking, three runs at once
+cli = "vibe"
+thinking = "max"
+tier = "cheap"
+parallel = 3
+
 [[worker]]
 name = "local"        # Vibe on a local llama.cpp server (a [[providers]] entry in ~/.vibe/config.toml)
 cli = "vibe"
@@ -30,25 +40,29 @@ model = "qwen4-local"
 tier = "free"
 
 [[worker]]
-name = "mistral"
-cli = "vibe"
-thinking = "max"
-parallel = 3
+name = "codex-local"  # Codex with a profile pointing at the same server
+cli = "codex"
+args = ["-p", "local"]
+tier = "free"
 
 [[worker]]
-name = "claude"
+name = "claude"       # Claude Code on a scarce-tier model
 cli = "claude"
 model = "sonnet"
 tier = "scarce"
+
+[[worker]]
+name = "agy"          # Antigravity on the Google account it is signed in with
+cli = "agy"
+tier = "scarce"
 ```
 
-`local` is Vibe pointed at a local llama.cpp server, so it runs for free (tier `free`).
-`mistral` is Vibe on Mistral's servers with maximum thinking, three runs at once.
-`claude` is Claude Code on a scarce-tier model.
+Two workers can share a CLI with different models: a CLI pointed at a local model is free.
+`args` are extra arguments for the CLI (a Codex profile, say).
 
-baton runs each CLI signed in its own way and never touches its credentials beyond letting
-the CLI refresh its own token file. `baton doctor` checks that the config loads and each
-worker's CLI starts.
+baton runs each CLI signed in its own way (its token file or the OS keyring) and never
+touches its credentials beyond letting the CLI refresh its own token. `baton doctor` checks
+that the config loads and each worker's CLI starts.
 
 ## License
 
