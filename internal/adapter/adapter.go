@@ -74,6 +74,35 @@ type Outcome struct {
 	Usage     *Usage       // nil when the CLI reported no usage
 	Error     string       // on failure: the last lines of stderr
 	Transient bool         // the failure is transient (e.g. the OS keyring timed out): worth one retry
+	Spent     string       // on failure only: types.SpentQuota (plan/usage limit, credits) or types.SpentRate (rate limited, retry soon); "" otherwise
+	ResetAt   float64      // unix seconds when the CLI said the limit resets; 0 if unknown
+}
+
+// spentPattern is one substring that marks a failure text as the worker's account
+// being spent. Each adapter keeps its own table, in its own file; matching is
+// case-insensitive and the first matching pattern wins.
+type spentPattern struct {
+	substr string
+	kind   string // types.SpentQuota or types.SpentRate
+}
+
+// detectSpent sets oc.Spent from the failure text oc.Error carries — the error fields
+// plus the stderr tail the adapter built, never the report or the raw stdout, which
+// can legitimately mention these words (a worker reviewing code about rate limits) —
+// and only when the outcome failed. A spent outcome is never Transient: no immediate
+// retry.
+func detectSpent(oc *Outcome, patterns []spentPattern) {
+	if oc.Status != types.StatusFailed || oc.Error == "" {
+		return
+	}
+	text := strings.ToLower(oc.Error)
+	for _, p := range patterns {
+		if strings.Contains(text, strings.ToLower(p.substr)) {
+			oc.Spent = p.kind
+			oc.Transient = false
+			return
+		}
+	}
 }
 
 // An Adapter is one worker CLI.

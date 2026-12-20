@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/nochinsky/baton/internal/types"
 )
@@ -130,8 +131,10 @@ type opencodeTokens struct {
 // stderr lines, as for codex. The usage sums over all step_finish events: input tokens
 // include the cache reads, output tokens include the reasoning tokens, cost sums the
 // reported costs, and the stop reason is the last step_finish's. A failure message naming
-// an overloaded server (500, 502, 503, 529) is transient; 429, rate limit and quota are
-// not — the same rule as codex.
+// an overloaded server (500, 502, 503, 529) is transient; a failure whose text names a
+// spent account (quota or rate limit, 429 included) is recorded in Spent, with the
+// relative reset time when the text names one, and is never transient — the same rule
+// as codex.
 func (opencode) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome {
 	var oc Outcome
 	var failures []string
@@ -241,6 +244,10 @@ func (opencode) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outc
 		msg += tail
 	}
 	oc.Error = msg
+	detectSpent(&oc, opencodeSpentPatterns)
+	if oc.Spent != "" {
+		oc.ResetAt = opencodeResetAt(oc.Error, time.Now())
+	}
 	return oc
 }
 

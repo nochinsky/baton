@@ -75,7 +75,7 @@ commands:
                        tokens, cost and runs per worker per day; a record holds only the
                        final attempt's usage (a transient retry's first attempt is not
                        counted)
-  workers                  one line per worker: name, cli, model, tier, parallel, args
+  workers                  one line per worker: name, cli, model, tier, parallel, args, cooling
   doctor [--probe]         check the config, git, bwrap and each worker's CLI;
                            --probe also runs a tiny real task on every worker
   help                     show this usage
@@ -256,12 +256,19 @@ func parseID(fs *flag.FlagSet, args []string) (string, error) {
 	return positional[0], nil
 }
 
-// pickWorker returns the --to worker, or the first configured one.
+// pickWorker returns the --to worker, or the first configured one. An explicit --to
+// on a cooling worker still runs (explicit means explicit), with a note on stderr
+// first.
 func pickWorker(cfg config.Config, to string) (config.Worker, error) {
 	if to == "" {
 		return cfg.Workers[0], nil
 	}
-	return findWorker(cfg, to)
+	w, err := findWorker(cfg, to)
+	if err != nil {
+		return config.Worker{}, err
+	}
+	warnCooling(w.Name)
+	return w, nil
 }
 
 func findWorker(cfg config.Config, name string) (config.Worker, error) {
@@ -275,6 +282,30 @@ func findWorker(cfg config.Config, name string) (config.Worker, error) {
 
 // now is the time as float64 seconds, as vibe-task's time.time() recorded it.
 func now() float64 { return float64(time.Now().UnixNano()) / 1e9 }
+
+// coolTime formats a cooldown's end (unix seconds) as a local wall-clock time, as the
+// cooldown notes print it.
+func coolTime(until float64) string {
+	return time.Unix(int64(until), 0).Local().Format("15:04")
+}
+
+// warnCooling prints the stderr note when name is cooling down; an explicit pick still
+// runs (explicit means explicit).
+func warnCooling(name string) {
+	if until, reason, ok := run.Cooldown(name); ok {
+		fmt.Fprintf(os.Stderr, "baton: %s is cooling down until %s (%s); running it anyway\n", name, coolTime(until), reason)
+	}
+}
+
+// spentNote is the prefix a spent run's error gets: what happened and until when the
+// worker cools down, then the CLI's own text.
+func spentNote(worker, spent string, until float64) string {
+	what := "hit its quota"
+	if spent == types.SpentRate {
+		what = "is rate limited"
+	}
+	return fmt.Sprintf("%s %s (cooling down until %s): ", worker, what, coolTime(until))
+}
 
 // reportPrint is how much of the report each mode prints before truncating.
 var reportPrint = map[types.Mode]int{types.ModeExplore: 24000, types.ModeWrite: 8000, types.ModeReview: 24000}

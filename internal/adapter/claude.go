@@ -105,7 +105,8 @@ func (claude) Sandbox(r Run) (Needs, error) {
 // is_error is true or the exit code is non-zero; the error is then the subtype and
 // api_error_status (when set) plus the last 5 stderr lines. Usage sums the cache tokens
 // into the input. An api_error_status of 500, 502, 503 or 529 (overloaded) is transient;
-// 429 is quota, which routing will handle later.
+// a failure whose text names a spent account (quota or rate limit, 429 included) is
+// recorded in Spent and is never transient.
 func (claude) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome {
 	var e *claudeResult
 	jsonErr := json.Unmarshal([]byte(stdout), &e)
@@ -162,5 +163,6 @@ func (claude) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcom
 		}
 		oc.Error = msg
 	}
+	detectSpent(&oc, claudeSpentPatterns)
 	return oc
 }

@@ -69,6 +69,10 @@ func cmdDoctor(args []string) error {
 	if cfgerr == nil {
 		for _, w := range cfg.Workers {
 			doctorWorker(line, w)
+			// A cooling worker is a note, not a failure.
+			if until, reason, ok := run.Cooldown(w.Name); ok {
+				line(true, fmt.Sprintf("note worker %s: cooling down until %s (%s)", w.Name, coolTime(until), reason))
+			}
 		}
 		if *probe {
 			probeWorkers(line, cfg)

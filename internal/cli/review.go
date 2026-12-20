@@ -71,6 +71,7 @@ func pickReviewer(cfg config.Config, authorName, authorCLI, by string) (config.W
 		if w.Name == authorName {
 			fmt.Fprintf(os.Stderr, "baton: warning: %s is the author's own worker; the review is not independent\n", by)
 		}
+		warnCooling(w.Name)
 		return w, nil
 	}
 	if authorCLI != "" {

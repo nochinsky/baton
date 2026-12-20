@@ -19,7 +19,8 @@ func init() { fakeCLIs["vibe"] = func() int { return fakeVibe(os.Args[1:]) } }
 // BATON_FAKE_TRANSIENT fails the attempt whose output dir is not the "-retry" one with
 // the OS keyring timeout on stderr. BATON_FAKE_OUTCOME adds an "outcome" field to the
 // export (time_limit, token_limit, turn_limit, ...), as vibe writes for a run that hit
-// one of its limits.
+// one of its limits. BATON_FAKE_STDERR fails the run at once with that text on stderr
+// (and exit 1), as a real CLI's account limit would print.
 func fakeVibe(args []string) int {
 	var promptFile, workdir, outputDir string
 	for i := 0; i < len(args); i++ {
@@ -58,6 +59,10 @@ func fakeVibe(args []string) int {
 	}
 	if os.Getenv("BATON_FAKE_TRANSIENT") != "" && !strings.HasSuffix(outputDir, "-retry") {
 		fmt.Fprintln(os.Stderr, "Can't read your Mistral sign-in from the credential store (The OS keyring has not answered for OIDC credentials)")
+		return 1
+	}
+	if s := os.Getenv("BATON_FAKE_STDERR"); s != "" {
+		fmt.Fprintln(os.Stderr, s)
 		return 1
 	}
 	if outputDir != "" {

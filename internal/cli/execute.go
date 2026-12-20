@@ -312,8 +312,18 @@ func runWorker(req runRequest) (string, error) {
 	// The error is kept whenever the outcome has one, not only when the status is
 	// failed: a worker that failed and then hung past the limit reads "timed out"
 	// but must keep the failure text.
-	if final.outcome.Error != "" {
-		req.res.Error = final.outcome.Error
+	// The record describes the latest round: an earlier round's failure does not
+	// stick to a round that went well.
+	req.res.Error = final.outcome.Error
+	req.res.Spent = final.outcome.Spent
+	// A spent outcome (quota or rate limit) puts the worker in a cooldown and says so
+	// in the run's error; routing to the next worker comes with the routing round.
+	if final.outcome.Spent != "" {
+		until := run.CooldownUntil(final.outcome.Spent, final.outcome.ResetAt, now())
+		if err := run.SetCooldown(req.worker.Name, final.outcome.Spent, until); err != nil {
+			fmt.Fprintf(os.Stderr, "baton: could not record %s's cooldown: %v\n", req.worker.Name, err)
+		}
+		req.res.Error = spentNote(req.worker.Name, final.outcome.Spent, until) + req.res.Error
 	}
 	return report, nil
 }

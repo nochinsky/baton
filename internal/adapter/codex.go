@@ -113,10 +113,12 @@ type codexUsage struct {
 // codexEvent is one JSON line of `codex exec --json` stdout. Only the fields baton
 // reads are decoded; unknown events and fields are ignored.
 type codexEvent struct {
-	Type    string `json:"type"`
-	Message string `json:"message"`
-	Error   *struct {
-		Message string `json:"message"`
+	Type     string   `json:"type"`
+	Message  string   `json:"message"`
+	ResetsAt *float64 `json:"resets_at"`
+	Error    *struct {
+		Message  string   `json:"message"`
+		ResetsAt *float64 `json:"resets_at"`
 	} `json:"error"`
 	Item *struct {
 		Type     string `json:"type"`
@@ -134,11 +136,13 @@ type codexEvent struct {
 // was seen, or the exit code is non-zero; the error is then those messages plus the
 // last 5 stderr lines. The usage is the last turn.completed's: output tokens include
 // the reasoning tokens, and the stop reason is "completed". A failure message naming
-// an overloaded server (500, 502, 503, 529) is transient; 429, rate limit and quota
-// are not.
+// an overloaded server (500, 502, 503, 529) is transient; a failure whose text names a
+// spent account (quota or rate limit, 429 included) is recorded in Spent, with the
+// resets_at time when the failure JSON carries one, and is never transient.
 func (codex) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome {
 	var oc Outcome
 	var failures []string
+	var resetsAt *float64
 	var lastUsage *codexUsage
 	sawCompleted := false
 	failed := code != 0
@@ -178,6 +182,9 @@ func (codex) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome
 				msg = e.Error.Message
 			}
 			failures = append(failures, msg)
+			if r := codexResetsAt(&e); r != nil {
+				resetsAt = r
+			}
 		case "error":
 			failed = true
 			msg := e.Message
@@ -185,6 +192,9 @@ func (codex) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome
 				msg = e.Error.Message
 			}
 			failures = append(failures, msg)
+			if r := codexResetsAt(&e); r != nil {
+				resetsAt = r
+			}
 		}
 	}
 	if !sawCompleted {
@@ -225,6 +235,10 @@ func (codex) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome
 		msg += tail
 	}
 	oc.Error = msg
+	detectSpent(&oc, codexSpentPatterns)
+	if oc.Spent != "" && resetsAt != nil {
+		oc.ResetAt = *resetsAt
+	}
 	return oc
 }
 

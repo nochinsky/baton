@@ -46,6 +46,7 @@ type Record struct {
 	Diffstat string         `json:"diffstat,omitempty"`
 	Usage    *adapter.Usage `json:"usage,omitempty"`
 	Error    string         `json:"error,omitempty"`
+	Spent    string         `json:"spent,omitempty"`  // types.SpentQuota | types.SpentRate: the worker's account was spent
 	Report   string         `json:"report,omitempty"` // path of report.md
 	Rounds   int            `json:"rounds,omitempty"`
 	Created  float64        `json:"created,omitempty"` // unix seconds

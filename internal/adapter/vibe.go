@@ -105,7 +105,9 @@ func (vibe) Sandbox(r Run) (Needs, error) {
 // under outputDir; on failure the error is the last 5 lines of the stderr log, and a
 // stderr naming the OS keyring timeout marks the failure transient. Vibe exits 3 for
 // any of its limits, so which limit was hit is read from the export's outcome
-// (time_limit, token_limit, turn_limit), not assumed from the exit code.
+// (time_limit, token_limit, turn_limit), not assumed from the exit code. A failure
+// whose text names a spent account (quota or rate limit) is recorded in Spent, with
+// the reset date when the text names one, and is never transient.
 func (vibe) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome {
 	report := strings.TrimSpace(stdout)
 	status, hasStatus := reportStatus(report)
@@ -172,6 +174,10 @@ func (vibe) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome 
 		// worth one retry. It counts anywhere in stderr, not just the tail.
 		oc.Transient = strings.Contains(text, "keyring has not answered")
 		oc.Error = tailLines(text, 5)
+		detectSpent(&oc, vibeSpentPatterns)
+		if oc.Spent != "" {
+			oc.ResetAt = vibeResetAt(oc.Error)
+		}
 	}
 	return oc
 }

@@ -1,8 +1,9 @@
-// Package types defines baton's typed vocabularies: a run's mode, its status and a
-// review's verdict, as named constants so a typo is a compile error and every place
-// that handles them is easy to find. They live in their own package, not in
-// internal/run, because run imports adapter (for Usage) and adapter.Outcome must
-// carry the same Status type — internal/run would be an import cycle.
+// Package types defines baton's typed vocabularies: a run's mode, its status, a
+// review's verdict and how a worker's account is spent, as named constants so a typo
+// is a compile error and every place that handles them is easy to find. They live in
+// their own package, not in internal/run, because run imports adapter (for Usage) and
+// adapter.Outcome must carry the same Status type — internal/run would be an import
+// cycle.
 package types
 
 // Mode is a run's mode.
@@ -48,6 +49,13 @@ const (
 	LimitTime   = "time"
 	LimitTokens = "tokens"
 	LimitTurns  = "turns"
+)
+
+// The ways a worker's account can be spent, as Outcome.Spent and Record.Spent record
+// them: the plan/usage limit or credits (quota) or a rate limit (rate, retry soon).
+const (
+	SpentQuota = "quota"
+	SpentRate  = "rate"
 )
 
 // Valid reports whether s is one of the recorded statuses (StatusRunning is

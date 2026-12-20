@@ -192,7 +192,8 @@ func cmdList(args []string) error {
 	return nil
 }
 
-// workersTable is the `baton workers` table as text: one line per configured worker.
+// workersTable is the `baton workers` table as text: one line per configured worker,
+// with a last column naming the worker's cooldown when it has one.
 // `baton workers` prints it, and the lead's guide embeds it.
 func workersTable(cfg config.Config) string {
 	var b strings.Builder
@@ -205,7 +206,11 @@ func workersTable(cfg config.Config) string {
 		if extra == "" {
 			extra = "-"
 		}
-		fmt.Fprintf(&b, "%-16s %-8s %-24s %-8s %d %s\n", w.Name, w.CLI, model, w.Tier, w.Parallel, extra)
+		cooling := "-"
+		if until, reason, ok := run.Cooldown(w.Name); ok {
+			cooling = fmt.Sprintf("cooling until %s (%s)", coolTime(until), reason)
+		}
+		fmt.Fprintf(&b, "%-16s %-8s %-24s %-8s %d %s %s\n", w.Name, w.CLI, model, w.Tier, w.Parallel, extra, cooling)
 	}
 	return b.String()
 }

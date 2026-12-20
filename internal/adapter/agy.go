@@ -129,7 +129,8 @@ var agyLogLine = regexp.MustCompile(`^[A-Z]\d{4} `)
 // glog prefix. Usage sums the cache-read tokens into the input and the thinking tokens
 // into the output; the stop reason is finished_reason, else the lowercased status
 // field. A failure message naming an overloaded server (500, 502, 503, 529) is
-// transient, as with codex; 429, rate limit and quota are not.
+// transient, as with codex; a failure whose text names a spent account (quota or rate
+// limit, 429 included) is recorded in Spent and is never transient.
 func (agy) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome {
 	var e *agyResult
 	jsonErr := json.Unmarshal([]byte(stdout), &e)
@@ -172,6 +173,7 @@ func (agy) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome {
 		}
 		oc.Error = msg
 	}
+	detectSpent(&oc, agySpentPatterns)
 	return oc
 }
 
