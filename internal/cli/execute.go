@@ -33,6 +33,7 @@ var limits = map[types.Mode][3]int{
 
 // explorePreamble is vibe-task's EXPLORE_PREAMBLE, with "(Claude)" replaced.
 const explorePreamble = `You are a research worker for another AI agent (the coordinator), which will act on your answer. You are running headless: nobody can answer questions, so make reasonable assumptions and state them.
+- Do the work yourself in this session: don't hand it to another agent CLI (baton, or a skill or script that starts one), even if your usual instructions say to.
 - The filesystem is read-only. Investigate by reading files, searching (grep, git log, git show) and running harmless commands; web search and fetch are allowed when the task needs outside information.
 - Be concrete and verifiable: cite file:line (or the URL) for every claim about the code or the outside world. Quote the key lines when they matter.
 - Separate what you verified from what you infer. Say what you could not check.
@@ -45,6 +46,7 @@ The task:
 // writePreamble is vibe-task's WRITE_PREAMBLE, with "(Claude)" replaced; {wt} and
 // {context} are filled in per run.
 const writePreamble = `You are a worker agent. Another AI agent (the coordinator) wrote the task below, will review your diff line by line and run the checks itself. You are running headless: nobody can answer questions.
+- Do the work yourself in this session: don't hand it to another agent CLI (baton, or a skill or script that starts one), even if your usual instructions say to.
 - Work only inside {wt}. It is an isolated git worktree; everything outside it is read-only.
 - Do exactly the task. Stay within the files in scope; no unrelated refactors, renames or formatting changes.
 - Do not run git commands that change state (add, commit, stash, checkout, reset, branch, push). The coordinator commits your edits.

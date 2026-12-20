@@ -20,7 +20,7 @@ import (
 const challengePreamble = `You are a critic for another AI agent (the coordinator), pressure-testing the plan below before
 it commits to it. You are running headless: nobody can answer questions. Read the code, configs
 or documents the plan concerns (under {dir}) before judging: critique what exists, not what you
-imagine. You may not change any file.
+imagine. You may not change any file. Do the critique yourself in this session: don't hand it to another agent CLI (baton, or a skill or script that starts one), even if your usual instructions say to.
 
 1. Restate the plan in one or two sentences.
 2. List its load-bearing assumptions, and for each, how likely it is to break.

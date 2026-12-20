@@ -20,6 +20,25 @@ may run at once. Tiers: `free` (a local model: use freely), `cheap` (a large all
 task moves on by itself if its worker turns out to be out of quota. Pick a worker
 yourself when the task needs a particular one.
 
+## Playing the team you have
+
+Teams differ; work with the one `baton workers` shows (a worker on your own CLI counts as
+"your own"):
+- **You plus another vendor's cheap worker** (Claude Code + Vibe, Codex + Vibe): it does
+  the bulk (exploring, mechanical edits, tests) and you review every diff yourself; that
+  review is the cross-vendor check. A worker on your own CLI is a fresh pair of your own
+  model's eyes: use it for a large review when your context is full, not by default.
+- **Three or more vendors:** spread the bulk over the free and cheap workers (`--to auto`),
+  let a vendor other than the author review the write runs that matter (the default
+  reviewer is one), and `baton challenge` a plan before a large change.
+- **Free (local-model) workers:** give them anything they can handle (exploring, first
+  drafts, tests) and review their output more carefully.
+- **Only scarce workers:** hand off only what saves you real work; reviews and challenges
+  first, bulk second.
+- **No worker of another vendor:** baton still runs tasks in parallel, sandboxed, in their
+  own worktrees, but nobody catches what your model misses. Tell the user once that a
+  second agent (even a local model) is where baton pays off.
+
 ## What to hand off
 
 Hand off when the reading or typing is large compared with the task text plus your review:

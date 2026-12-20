@@ -672,3 +672,17 @@ func TestLiveReviewHasRecord(t *testing.T) {
 		t.Fatal("the review never finished")
 	}
 }
+
+// TestPreamblesForbidDelegation: every worker prompt tells the worker to do the work
+// itself, so a user's own instructions to delegate (say, a CLAUDE.md rule to hand work to
+// another agent) don't send a worker's task on to yet another agent.
+func TestPreamblesForbidDelegation(t *testing.T) {
+	for name, p := range map[string]string{
+		"explore": explorePreamble, "write": writePreamble,
+		"review": reviewPreamble, "challenge": challengePreamble,
+	} {
+		if !strings.Contains(p, "don't hand it to another agent CLI") {
+			t.Errorf("%s preamble lacks the do-it-yourself rule", name)
+		}
+	}
+}

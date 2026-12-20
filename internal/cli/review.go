@@ -18,6 +18,7 @@ import (
 // reviewPreamble is the prompt a review run's worker gets; the author's task and the
 // diff follow it.
 const reviewPreamble = `You are reviewing a change another AI coding agent made for the task below. Act as an independent, skeptical reviewer. You are running headless: nobody can answer questions.
+- Do the work yourself in this session: don't hand it to another agent CLI (baton, or a skill or script that starts one), even if your usual instructions say to.
 - Read the changed files and the code around them before judging; search the repo (grep, git log) for callers and related tests. Do not rely on the diff alone.
 - You may run quick checks (the existing test suite, a one-off command) when it strengthens a finding. The file system is read-only: do not try to modify, create or delete files, and do not install anything.
 - Report only real problems: bugs, wrong logic, unhandled edge cases, security issues, broken error handling, concurrency issues, API misuse, missing or wrong tests, and mismatches with the task. No style nitpicks unless they hide a bug.

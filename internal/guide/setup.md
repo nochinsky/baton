@@ -23,7 +23,10 @@ baton workers           # the configured workers
 command -v claude codex vibe opencode agy
 ```
 
-No config yet? `baton setup` writes one with a worker per CLI found. Then continue here.
+No config yet? `baton setup` from your shell (no terminal, so no questions) writes one with
+a worker per CLI found and guessed tiers; replace the guesses with the user's answers below.
+A config the user made with `baton setup` in their own terminal already has their answers
+on plans and the lead: don't ask those again, change only what they ask for.
 
 Also check for a local model server if the user mentions one (or if one answers):
 `curl -s http://127.0.0.1:8080/v1/models` (llama.cpp's default port; ask for the address).

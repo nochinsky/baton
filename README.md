@@ -33,17 +33,20 @@ Linux only. Needs `git` and `bwrap` (bubblewrap), plus the agent CLIs you use, e
 
 ```sh
 go install github.com/nochinsky/baton@latest
-baton setup     # writes a config with one worker per agent CLI on your PATH
-baton doctor    # checks it
+baton
 ```
+
+The first `baton` sets things up before it starts your lead: it finds your agent CLIs, checks
+that each one is signed in, asks how big each plan's allowance is and which agent you want to
+talk to, and writes the config. `baton setup` does the same on its own; `baton doctor` checks
+the config later.
 
 ## Workers
 
 A worker is an agent CLI with its settings: Mistral Vibe (`vibe`), Claude Code (`claude`),
-Codex (`codex`), opencode (`opencode`) or Antigravity (`agy`). `baton setup` writes a config
-with one worker per CLI it finds on PATH; edit it from there. Or start `baton` and ask your
-lead to set it up: it follows `baton guide setup` (finding your agents, asking what you pay
-for, testing every worker, and two example setups to start from). `--to` picks a worker (default:
+Codex (`codex`), opencode (`opencode`) or Antigravity (`agy`). `baton setup` writes the
+config from your answers; edit it from there, or ask your lead: it follows `baton guide setup`
+for anything setup doesn't ask (other models, local models, a different lead, more workers). `--to` picks a worker (default:
 the first); `--to auto` picks the cheapest tier with a worker that isn't out of quota, waits for
 a busy free worker rather than spending a scarce plan, and moves a read-only task on by itself
 when its worker runs out of quota mid-run:
