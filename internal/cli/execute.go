@@ -22,10 +22,11 @@ import (
 )
 
 // limits are the default budgets per mode, as vibe-task's LIMITS: max turns, max tokens,
-// seconds.
+// seconds. A review runs with explore's budgets.
 var limits = map[string][3]int{
 	"explore": {60, 1_500_000, 540},
 	"write":   {100, 4_000_000, 1800},
+	"review":  {60, 1_500_000, 540},
 }
 
 // explorePreamble is vibe-task's EXPLORE_PREAMBLE, with "(Claude)" replaced.
@@ -88,7 +89,7 @@ type runRequest struct {
 	prompt  string
 	workdir string
 	rw      []string // writable paths besides the export dir
-	mode    string   // "explore" or "write"
+	mode    string   // "explore", "write" or "review"
 	budget  budget
 	addDirs []string // explore: extra readable directories
 }
@@ -170,7 +171,7 @@ func runWorker(req runRequest) (string, error) {
 		argv, promptStdin := req.adapter.Argv(adapter.Run{
 			PromptFile: promptFile,
 			Workdir:    req.workdir,
-			ReadOnly:   req.mode == "explore",
+			ReadOnly:   req.mode == "explore" || req.mode == "review",
 			MaxTurns:   turns,
 			MaxTokens:  tokens,
 			TimeLimit:  seconds,
@@ -387,18 +388,23 @@ func cmdWrite(cfg config.Config, args []string) error {
 	repoFlag := fs.String("repo", "", "repository to work in")
 	baseFlag := fs.String("base", "", "start from this ref instead of HEAD + uncommitted changes")
 	contFlag := fs.String("continue", "", "follow-up round of an earlier write run")
+	reviewFlag := fs.Bool("review", false, "review the diff with a second worker right after the write")
+	byFlag := fs.String("by", "", "reviewing worker for --review (default: the first with a different cli)")
 	if err := flags(fs, args); err != nil {
 		return err
 	}
 	if b.task == "" {
 		return usageError{"write needs --task SPEC.md"}
 	}
+	if *byFlag != "" && !*reviewFlag {
+		return usageError{"--by needs --review"}
+	}
 	task, err := os.ReadFile(b.task)
 	if err != nil {
 		return err
 	}
 	if *contFlag != "" {
-		return continueWrite(cfg, &b, *contFlag, task)
+		return continueWrite(cfg, &b, *contFlag, task, *reviewFlag, *byFlag)
 	}
 	if *repoFlag == "" {
 		return usageError{"write needs --repo (or --continue ID)"}
@@ -465,11 +471,11 @@ func cmdWrite(cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
-	return finishWrite(res, w.Name, report)
+	return finishWrite(cfg, res, w.Name, report, *reviewFlag, *byFlag)
 }
 
 // continueWrite runs a follow-up round of an earlier write run, with the same worker.
-func continueWrite(cfg config.Config, b *budget, id string, task []byte) error {
+func continueWrite(cfg config.Config, b *budget, id string, task []byte, review bool, by string) error {
 	res, err := run.Load(id)
 	if err != nil {
 		return err
@@ -520,12 +526,12 @@ func continueWrite(cfg config.Config, b *budget, id string, task []byte) error {
 	if err != nil {
 		return err
 	}
-	return finishWrite(res, w.Name, report)
+	return finishWrite(cfg, res, w.Name, report, review, by)
 }
 
-// finishWrite commits the worker's edits, saves the record, and prints the result and
-// the Next line.
-func finishWrite(res *run.Record, worker, report string) error {
+// finishWrite commits the worker's edits, saves the record, and prints the result, the
+// optional review and the Next line (last).
+func finishWrite(cfg config.Config, res *run.Record, worker, report string, review bool, by string) error {
 	if err := worktree.CommitEdits(res, worker); err != nil {
 		return err
 	}
@@ -533,7 +539,18 @@ func finishWrite(res *run.Record, worker, report string) error {
 		return err
 	}
 	printResult(res, report)
-	fmt.Printf("\nNext: review with `baton diff %s` and run the checks in %s; then `baton apply %s`, `baton write --continue %s --task FOLLOWUP.md`, or `baton clean %s`.\n",
-		res.ID, res.Worktree, res.ID, res.ID, res.ID)
+	if review {
+		if res.Commit == res.Start {
+			fmt.Println("\nThe write produced no changes; skipping the review.")
+		} else {
+			rr, rreport, err := runReview(cfg, res, by)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("\n--- review by %s: %s ---\n%s\n", rr.Worker, rr.Verdict, rreport)
+		}
+	}
+	fmt.Printf("\nNext: review with `baton diff %s` (or `baton review %s` for a second worker's opinion) and run the checks in %s; then `baton apply %s`, `baton write --continue %s --task FOLLOWUP.md`, or `baton clean %s`.\n",
+		res.ID, res.ID, res.Worktree, res.ID, res.ID, res.ID)
 	return nil
 }

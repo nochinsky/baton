@@ -11,6 +11,7 @@ Early work in progress: see [docs/design.md](docs/design.md) for where it's goin
 baton explore --task QUESTION.md --dir ~/src/app       # read-only; prints the report
 baton write --task SPEC.md --repo ~/src/app            # edits in a worktree + branch
 baton diff ID                                          # review it
+baton review ID                                        # a second worker reviews the diff
 baton apply ID                                         # into your working copy, uncommitted
 ```
 

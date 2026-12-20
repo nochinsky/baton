@@ -23,7 +23,7 @@ import (
 // adapter cannot import run (run imports config, which imports adapter).
 type Record struct {
 	ID       string         `json:"id"`
-	Mode     string         `json:"mode"` // explore | write
+	Mode     string         `json:"mode"` // explore | write | review
 	Worker   string         `json:"worker"`
 	Status   string         `json:"status,omitempty"`
 	Seconds  int            `json:"seconds,omitempty"`
@@ -46,6 +46,16 @@ type Record struct {
 	Created  float64        `json:"created,omitempty"` // unix seconds
 	Applied  float64        `json:"applied,omitempty"`
 	Cleaned  string         `json:"cleaned,omitempty"`
+	Of       string         `json:"of,omitempty"`      // review: the reviewed run's id
+	Verdict  string         `json:"verdict,omitempty"` // review: ship | fix-first | rethink | unknown
+	Reviews  []Review       `json:"reviews,omitempty"` // write: the reviews of this run
+}
+
+// Review is one review of a write run, as appended to the author's record.
+type Review struct {
+	ID      string `json:"id"`
+	By      string `json:"by"`
+	Verdict string `json:"verdict"`
 }
 
 // RunsDir is the directory runs live in.

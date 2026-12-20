@@ -1,8 +1,9 @@
 // Package cli is baton's command line.
 //
 //	baton explore --task SPEC.md [--to WORKER] [--dir DIR] [--add-dir DIR]... [budget flags]
-//	baton write --task SPEC.md --repo REPO [--to WORKER] [--base REF] [budget flags]
+//	baton write --task SPEC.md --repo REPO [--to WORKER] [--base REF] [--review] [budget flags]
 //	baton write --continue ID --task MORE.md [budget flags]
+//	baton review ID [--by WORKER]
 //	baton show ID | diff ID | apply ID [--keep] | clean ID [--keep-branch] | list
 //	baton workers
 //	baton doctor
@@ -35,10 +36,12 @@ working copy until ` + "`baton apply`" + `.
 commands:
   explore --task SPEC.md [--to WORKER] [--dir DIR] [--add-dir DIR]... [budget flags]
       read-only research or triage; prints the worker's report
-  write --task SPEC.md --repo REPO [--to WORKER] [--base REF] [budget flags]
+  write --task SPEC.md --repo REPO [--to WORKER] [--base REF] [--review] [--by WORKER] [budget flags]
       implement in an isolated git worktree + branch baton/<worker>/<id>
-  write --continue ID --task MORE.md [budget flags]
+  write --continue ID --task MORE.md [--review] [--by WORKER] [budget flags]
       follow-up round in the same worktree, with the same worker
+  review ID [--by WORKER]
+      give a write run's task and diff to a second worker, read-only; prints its verdict
   show ID                  result, report and diffstat
   diff ID                  the worker's full diff
   apply ID [--keep]        apply the diff to the working copy, unstaged
@@ -105,6 +108,8 @@ func Main(args []string) int {
 		err = cmdExplore(cfg, rest)
 	case "write":
 		err = cmdWrite(cfg, rest)
+	case "review":
+		err = cmdReview(cfg, rest)
 	case "show":
 		err = cmdShow(rest)
 	case "diff":
@@ -163,14 +168,31 @@ func flags(fs *flag.FlagSet, args []string) error {
 
 // parseID parses a command's flags and its single positional run ID. flag.Parse stops at
 // the first positional and baton takes the ID on either side of the flags, so the args
-// are split first; only commands whose flags are all boolean use this.
+// are split first; a flag that takes a value keeps its value with it on the flag side.
 func parseID(fs *flag.FlagSet, args []string) (string, error) {
 	var flagArgs, positional []string
-	for _, a := range args {
-		if strings.HasPrefix(a, "-") && a != "-" {
-			flagArgs = append(flagArgs, a)
-		} else {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !strings.HasPrefix(a, "-") || a == "-" {
 			positional = append(positional, a)
+			continue
+		}
+		flagArgs = append(flagArgs, a)
+		name := strings.TrimLeft(a, "-")
+		if strings.Contains(name, "=") {
+			continue // --flag=value carries its own value
+		}
+		f := fs.Lookup(name)
+		if f == nil {
+			continue // an unknown flag: flags() reports it
+		}
+		if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
+			continue
+		}
+		// a value flag: the next arg is its value, even when it looks positional
+		if i+1 < len(args) {
+			i++
+			flagArgs = append(flagArgs, args[i])
 		}
 	}
 	if err := flags(fs, flagArgs); err != nil {
@@ -203,7 +225,7 @@ func findWorker(cfg config.Config, name string) (config.Worker, error) {
 func now() float64 { return float64(time.Now().UnixNano()) / 1e9 }
 
 // reportPrint is how much of the report each mode prints before truncating.
-var reportPrint = map[string]int{"explore": 24000, "write": 8000}
+var reportPrint = map[string]int{"explore": 24000, "write": 8000, "review": 24000}
 
 // printResult prints the run's result as JSON, then the report, as vibe-task's
 // print_result did. The fields print_result didn't print are cleared on a copy of the

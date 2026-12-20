@@ -99,7 +99,7 @@ linked in; build leftovers (`__pycache__`, `*.pyc`, tool caches) are never commi
 2. **Claude Code and local models** (done). The claude adapter (prompt on stdin, hooks off,
    only its token file writable) and a `local` worker (Vibe with a llama.cpp provider:
    config only). `baton doctor`.
-3. **Review** (in progress). `baton review ID [--by WORKER]` gives a write run's task and
+3. **Review** (done). `baton review ID [--by WORKER]` gives a write run's task and
    diff to another worker, preferring another vendor's CLI, read-only. `write --review` does it
    right after the write.
 4. **Every agent as a worker.** Adapters for Codex, Gemini CLI and opencode, each verified

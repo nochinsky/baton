@@ -201,6 +201,33 @@ func TestCreateSnapshotCommitApplyClean(t *testing.T) {
 	}
 }
 
+func TestDiffPaths(t *testing.T) {
+	repo := newRepo(t)
+	start := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "b.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "change")
+	res := &run.Record{
+		Worktree: repo,
+		Start:    start,
+		Commit:   strings.TrimSpace(git(t, repo, "rev-parse", "HEAD")),
+	}
+	// a subset of the changed files
+	patch, err := DiffPaths(res, []string{"a.txt"})
+	if err != nil || !strings.Contains(string(patch), "a.txt") || strings.Contains(string(patch), "b.txt") {
+		t.Errorf("DiffPaths(a.txt): %v\n%s", err, patch)
+	}
+	// no paths is an empty diff, not the whole diff
+	patch, err = DiffPaths(res, nil)
+	if err != nil || len(patch) != 0 {
+		t.Errorf("DiffPaths(nil): %v\n%s", err, patch)
+	}
+}
+
 func TestCreateFromBaseSkipsSnapshot(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	repo := newRepo(t)

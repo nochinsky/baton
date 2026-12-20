@@ -311,6 +311,18 @@ func Diff(res *run.Record) ([]byte, error) {
 	return gitOut(res.Worktree, "diff", res.Start, res.Commit)
 }
 
+// DiffPaths returns the run's diff (start..commit) limited to the given paths, so a
+// review prompt can leave secret-looking files out. No paths means an empty diff, not
+// the whole diff. Paths are literal: --literal-pathspecs keeps glob characters and
+// pathspec magic in a file name from matching other files.
+func DiffPaths(res *run.Record, paths []string) ([]byte, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	args := append([]string{"--literal-pathspecs", "diff", res.Start, res.Commit, "--"}, paths...)
+	return gitOut(res.Worktree, args...)
+}
+
 // Apply puts the run's diff into the repo's working copy, unstaged and uncommitted. It
 // first commits any edits made in the worktree since the run. When the diff doesn't
 // apply cleanly nothing is changed.

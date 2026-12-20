@@ -28,6 +28,12 @@ func cmdShow(args []string) error {
 		return fmt.Errorf("run %s has no report yet", res.ID)
 	}
 	printResult(res, strings.TrimSpace(string(data)))
+	if len(res.Reviews) > 0 {
+		fmt.Println("\nReviews:")
+		for _, r := range res.Reviews {
+			fmt.Printf("  %s by %s: %s\n", r.ID, r.By, r.Verdict)
+		}
+	}
 	return nil
 }
 
@@ -125,6 +131,9 @@ func cmdList(args []string) error {
 			state = "open"
 		}
 		status := res.Status
+		if res.Mode == "review" && res.Verdict != "" {
+			status = res.Verdict // a review's verdict is what matters, not its status
+		}
 		if status == "" {
 			status = "?"
 		}

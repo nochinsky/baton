@@ -18,9 +18,17 @@ import (
 
 // The test binary doubles as a fake worker CLI: with BATON_FAKE_VIBE or BATON_FAKE_CLAUDE
 // set it acts as that worker instead of running tests (the pattern hold's sandbox_test.go
-// uses); with BATON_FAKE_CLI set it plays any CLI for doctor.
+// uses); with BATON_FAKE_CLI set it plays any CLI for doctor; with BATON_FAKE_BY_ARGV set
+// it plays either worker CLI, told apart by the adapter's argv, so one test can host a
+// vibe and a claude worker.
 func TestMain(m *testing.M) {
 	switch {
+	case os.Getenv("BATON_FAKE_BY_ARGV") != "":
+		// the claude adapter's argv has -p, vibe's has --prompt-file
+		if slices.Contains(os.Args[1:], "-p") {
+			os.Exit(fakeClaude(os.Args[1:]))
+		}
+		os.Exit(fakeVibe(os.Args[1:]))
 	case os.Getenv("BATON_FAKE_VIBE") != "":
 		os.Exit(fakeVibe(os.Args[1:]))
 	case os.Getenv("BATON_FAKE_CLAUDE") != "":
@@ -43,7 +51,9 @@ func fakeCLI(args []string) int {
 // fakeClaude plays the claude CLI: it reads the prompt from stdin, prints the
 // --output-format json result object and exits 0. BATON_FAKE_LOG logs the argv and the
 // prompt; BATON_FAKE_CLAUDE_API_ERROR makes the result an is_error one with that
-// api_error_status; BATON_FAKE_CLAUDE_EXIT sets the exit code (with stderr lines).
+// api_error_status; BATON_FAKE_CLAUDE_EXIT sets the exit code (with stderr lines);
+// BATON_FAKE_VERDICT makes the report a review report ending in a VERDICT line (and no
+// STATUS line).
 func fakeClaude(args []string) int {
 	prompt, _ := io.ReadAll(os.Stdin)
 	if log := os.Getenv("BATON_FAKE_LOG"); log != "" {
@@ -68,6 +78,9 @@ func fakeClaude(args []string) int {
 		result["subtype"] = "error_api"
 		result["api_error_status"] = n
 		result["result"] = ""
+	}
+	if v := os.Getenv("BATON_FAKE_VERDICT"); v != "" {
+		result["result"] = "fake claude review: read the diff and the code around it\nVERDICT: " + v
 	}
 	data, _ := json.Marshal(result)
 	fmt.Println(string(data))
