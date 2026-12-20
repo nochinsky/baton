@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -233,8 +234,18 @@ func runWorker(req runRequest) (string, error) {
 			defer pf.Close()
 			cmd.Stdin = pf
 		}
+		// The raw stdout, kept next to the export dir the attempt ran with. The file
+		// is created before the command starts and stdout goes to it as the worker
+		// runs, as well as to the buffer, so the log grows live for `baton watch`
+		// and is complete when the worker exits, exactly as when it was written
+		// after the exit.
+		outFile, err := os.Create(filepath.Join(d, "stdout-"+suffix+".log"))
+		if err != nil {
+			return result, err
+		}
+		defer outFile.Close()
 		var out bytes.Buffer
-		cmd.Stdout = &out
+		cmd.Stdout = io.MultiWriter(&out, outFile)
 		cmd.Stderr = errFile
 		runErr := cmd.Run()
 		result.seconds = time.Since(started).Seconds()
@@ -252,10 +263,6 @@ func runWorker(req runRequest) (string, error) {
 			}
 		}
 		result.stdout = out.String()
-		// The raw stdout, kept next to the export dir the attempt ran with.
-		if err := os.WriteFile(filepath.Join(d, "stdout-"+suffix+".log"), []byte(result.stdout), 0o644); err != nil {
-			return result, err
-		}
 		result.outcome = req.adapter.ParseOutcome(result.code, result.stdout, exportDir, stderrLog)
 		if result.deadline {
 			// Baton's own deadline fired: the run hit the time limit, whatever the

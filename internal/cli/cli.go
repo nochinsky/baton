@@ -11,6 +11,7 @@
 //	baton write --continue ID --task MORE.md [budget flags]
 //	baton review ID [--by WORKER]
 //	baton show ID | diff ID | apply ID [--keep] | clean ID [--keep-branch] | list
+//	baton watch [--once] [--interval S]   live view of running workers, for a second terminal
 //	baton workers
 //	baton doctor [--probe]
 //	baton help
@@ -68,6 +69,7 @@ commands:
   apply ID [--keep]        apply the diff to the working copy, unstaged
   clean ID [--keep-branch] remove the worktree (and the branch)
   list                     recent runs
+  watch [--once] [--interval S]    live view of running workers (a second terminal)
   workers                  one line per worker: name, cli, model, tier, parallel, args
   doctor [--probe]         check the config, git, bwrap and each worker's CLI;
                            --probe also runs a tiny real task on every worker
@@ -159,6 +161,8 @@ func Main(args []string) int {
 		err = cmdClean(rest)
 	case "list":
 		err = cmdList(rest)
+	case "watch":
+		err = cmdWatch(rest)
 	case "workers":
 		err = cmdWorkers(cfg, rest)
 	case "setup":
