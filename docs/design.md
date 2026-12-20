@@ -1,94 +1,121 @@
 # baton: design
 
-A coordinating agent (Claude Code today, anything tomorrow) hands work to other agent CLIs:
-cheap ones read and type, a different one reviews, and the scarce, expensive one decides.
-`vibe-task` already does this for one worker (Mistral Vibe). baton is that, for any worker.
+You install baton and the coding agents you pay for or run locally: Claude Code, Codex,
+Gemini CLI, Mistral Vibe, opencode, and so on. One of them leads. It plans, decides and
+checks, and hands the rest to the others: cheap and free ones read and type, and a
+different vendor's agent reviews each change. Every agent can play every role. baton is the
+layer that makes them work together, so you get more out of every subscription.
 
 ## What it is not
 
+- **Not a new agent.** baton never calls a model itself. All thinking happens in the agent
+  CLIs you already use, signed in their own way. Adding a model loop would make baton a
+  competitor to the agents it manages, with its own tools, prompts and evals to maintain.
+- **Not a sign-in broker.** It runs each official CLI unmodified. It never reads, copies or
+  forwards a CLI's credentials, so every subscription is used the way its provider allows.
 - **Not a terminal or a UI.** No TUI, no panes, no PTY scraping. Tern, Claude Squad and the
-  rest already let a person run many agents side by side; baton is for an agent to do it.
-- **Not an agent.** baton never calls a model itself. Every bit of thinking happens in a worker
-  CLI or in the coordinator.
-- **Not a sign-in broker.** It runs each official CLI unmodified, signed in the CLI's own way.
-  It never reads, copies or forwards a CLI's credentials.
+  rest let a person run many agents side by side; baton lets an agent do it.
 - **No daemon.** Each command runs and exits. State is plain files.
 
 ## Shape
 
-One static Go binary, standard library plus `BurntSushi/toml`. Two ways in, one core:
+One static Go binary, standard library plus `BurntSushi/toml`. Any agent that can run a
+shell command can drive it, so every agent can lead with no integration work:
 
-- the command line: `baton explore | write | review | show | diff | apply | clean | list | workers`
-- `baton mcp`: the same commands as MCP tools over stdio, so any harness can coordinate.
+- `baton setup` finds the agents installed here and writes the config; `baton doctor` checks it
+- `baton lead` starts your chosen agent as the lead, interactive, with baton's instructions
+- `baton guide` prints those instructions, for an agent you start yourself (AGENTS.md, a skill)
+- `baton explore | write | review` hand one task to one worker
+- `baton show | diff | apply | clean | list | workers` look at and finish runs
+- later, `baton mcp`: the same commands as MCP tools, for agents that prefer tools
+
+## Roles
+
+| Role | Who | Sandboxed | What baton gives it |
+|---|---|---|---|
+| lead | any configured worker, interactive | no: it is your own session | the guide in its instructions |
+| explore | any worker | read-only | a task; returns a report ending in `STATUS:` |
+| write | any worker | writes only its own worktree | a task; returns a branch, diff and report |
+| review | a worker other than the author | read-only | a write run's task and diff; returns `VERDICT:` |
+
+The lead is the one session that isn't sandboxed: it is the session you would have run
+anyway, and it is the one that applies reviewed changes to your checkout. Everything it hands
+off runs in the sandbox.
 
 ## Concepts
 
 **Worker.** A named entry in `~/.config/baton/config.toml`: which CLI runs it, plus model,
 thinking level, tier and how many may run at once. Two workers can use the same CLI: `local` is
-Vibe pointed at the llama.cpp server, `mistral` is Vibe on Mistral's servers.
+Vibe pointed at a llama.cpp server, `mistral` is Vibe on Mistral's servers.
 
 ```toml
+lead = "claude"               # who `baton lead` starts (default: the first worker)
+
 [[worker]]
-name = "mistral"              # what --to takes
-cli = "vibe"                  # adapter: vibe; later claude, codex, gemini, opencode
+name = "mistral"              # what --to and --as take
+cli = "vibe"                  # adapter: vibe, claude; later codex, gemini, opencode, ...
 model = "mistral-5-0-flash"   # optional: the CLI's own default otherwise
 thinking = "max"              # optional
 tier = "cheap"                # free | cheap | scarce: the order routing tries them in
-parallel = 3                  # runs at once, across every coordinator on the machine
+parallel = 3                  # runs at once, across every lead on the machine
 ```
 
 With no config file, there is one worker: `mistral` (Vibe, its default model, 3 at once).
+`baton setup` writes a config with one worker per agent CLI it finds.
 
-**Run.** One task given to one worker, in one of three modes:
+**Run.** One task given to one worker in one mode (explore, write or review). Runs live in
+`~/.local/state/baton/runs/<id>/` (task, prompt, report, `result.json`, the CLI's raw output).
+Worktrees are in `~/.local/state/baton/worktrees/<id>/`. Finished runs are forgotten after 14
+days; a run whose worktree still exists never is.
 
-| Mode | Worker may | Result |
-|---|---|---|
-| explore | read anything, write nothing | a report ending in `STATUS: done / partial / blocked` |
-| write | write only its own git worktree | a branch `baton/<worker>/<id>` and its diff, plus a report |
-| review | read the diff of a write run (milestone 3) | `VERDICT: ship / fix-first / rethink` and findings |
-
-Runs live in `~/.local/state/baton/runs/<id>/` (task, prompt, report, `result.json`, the CLI's
-raw output). Worktrees are in `~/.local/state/baton/worktrees/<id>/`. Finished runs are
-forgotten after 14 days; a run whose worktree still exists never is.
-
-**Adapter.** The only code that knows a particular CLI. It turns a run into a command line
-(prompt file, working directory, read-only or not, turn/token/time budgets, model, thinking,
+**Adapter.** The only code that knows a particular CLI. For a run, it turns the task into a
+headless command line (prompt, working directory, read-only or not, budgets, model, thinking,
 machine-readable output) and turns what the CLI wrote back into an outcome: report, token
-usage, cost if the CLI reports it, why it stopped, and whether it failed for quota reasons.
-It also says what the CLI needs inside the sandbox: its own state directories and the
-environment variables it signs in with.
+usage, cost if reported, why it stopped, and whether the failure is transient or a quota.
+It says what the CLI needs inside the sandbox: the files it must write (a token it refreshes,
+its logs) and the environment it signs in with. For the lead, it says how to start the CLI
+interactively with extra instructions (Claude Code: `--append-system-prompt`; the others each
+have their own way). Adding an agent to baton means adding one adapter file.
 
-**Sandbox.** Every run is inside bubblewrap. The filesystem is read-only except the run's own
-directory, a write run's worktree, and the worker CLI's own state. SSH and GPG keys, other
-tools' credentials and browser profiles are hidden. Environment variables that look like
-secrets are dropped, except the ones the worker's own adapter asks for.
+**Sandbox.** Every worker run is inside bubblewrap. The filesystem is read-only except the
+run's own directory, a write run's worktree, and the few files the CLI must write. SSH and GPG
+keys, other tools' credentials and browser profiles are hidden. A worker's own config stays
+read-only, so it can't plant hooks or MCP servers that would run outside the sandbox later.
+Environment variables that look like secrets are dropped, except the ones its adapter needs.
 
-**Worktree.** As in vibe-task. A write run starts from HEAD plus the current uncommitted
-changes (or from `--base REF`). The worker never commits; baton commits its edits to the run's
-branch. Nothing reaches the user's checkout until `apply`, which puts the diff in the working
-copy unstaged and uncommitted. Gitignored `node_modules`, `.venv` and `venv` are linked in.
+**Worktree.** A write run starts from HEAD plus the current uncommitted changes (or from
+`--base REF`). The worker never commits; baton commits its edits to the branch
+`baton/<worker>/<id>`. Nothing reaches the checkout until `apply`, which puts the diff in the
+working copy unstaged and uncommitted. Gitignored `node_modules`, `.venv` and `venv` are
+linked in; build leftovers (`__pycache__`, `*.pyc`, tool caches) are never committed.
 
 **Opting out.** `git config baton.<worker> false` in a repository refuses that worker there.
 
 ## Milestones
 
-1. **vibe-task in Go** (done). The vibe adapter, explore, write (with `--continue`), show,
-   diff, apply, clean, list, workers, the sandbox and the parallel limit. Then the
-   mistral-delegate skill calls baton, and vibe-task and vibe-readonly are retired.
-2. **More workers** (done). A claude adapter (`claude -p --output-format json`, prompt on
-   stdin, hooks off, only its credentials file writable) and the `local` worker (Vibe with a
-   llama.cpp provider: config only). `baton doctor` checks that each worker's CLI starts.
-3. **Review.** `baton review ID [--by WORKER]` gives a write run's task and diff to a worker
-   other than its author, read-only. `write --review` does it automatically after the write.
-   The Claude Stop-hook review (mistral-autoreview) then becomes a thin caller of baton.
-4. **Routing.** `--to auto` takes the first worker by tier (free, then cheap, then scarce) that
-   allows the mode, has a free slot and isn't cooling down. A run that fails for quota or a rate
-   limit puts its worker in a cooldown, and the task is retried on the next one. `baton usage`
-   sums tokens and cost per worker per day from the runs.
-5. **`baton mcp`.** The commands above as MCP tools.
-6. **codex, gemini and opencode adapters**, once they're installed here.
+1. **Explore and write on Vibe** (done). A Go port of vibe-task with named workers: explore,
+   write (with `--continue`), show, diff, apply, clean, list, workers, the sandbox, the
+   parallel limit, baton's own time limit, one retry on a transient failure.
+2. **Claude Code and local models** (done). The claude adapter (prompt on stdin, hooks off,
+   only its token file writable) and a `local` worker (Vibe with a llama.cpp provider:
+   config only). `baton doctor`.
+3. **Review** (in progress). `baton review ID [--by WORKER]` gives a write run's task and
+   diff to another worker, preferring another vendor's CLI, read-only. `write --review` does it
+   right after the write.
+4. **Every agent as a worker.** Adapters for Codex, Gemini CLI and opencode, each verified
+   for real, sandboxed. `baton setup` finds the installed agents and writes the config.
+5. **Every agent as the lead.** `baton guide` and `baton lead [--as WORKER]`, with a lead
+   adapter method for each CLI. The Claude-only mistral-delegate skill and vibe-task are
+   retired in favour of `baton guide`.
+6. **Routing.** `--to auto` takes the first worker by tier (free, then cheap, then scarce)
+   that has a free slot and isn't cooling down. A run that fails for quota or a rate limit
+   puts its worker in a cooldown, and the task moves to the next one. `baton usage` sums
+   tokens and cost per worker per day.
+7. **`baton mcp`.** The commands above as MCP tools.
 
 ## Open questions
 
-- Is `baton mcp` worth doing before routing? With a skill, Claude Code drives the CLI fine.
-- Should Claude be a worker at all, or only ever the coordinator?
+- Interactive lead: how each CLI takes extra instructions without editing the user's own
+  config files (verify per CLI in milestone 5).
+- Routing: is a static tier enough, or should the lead see each worker's recent usage and
+  failures (`baton usage`) and choose itself? The second keeps baton simpler.
