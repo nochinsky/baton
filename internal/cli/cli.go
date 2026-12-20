@@ -1,7 +1,7 @@
 // Package cli is baton's command line.
 //
 //	baton                            start the lead: your agent CLI, interactive, with the guide
-//	baton lead [--as WORKER]         the same, with a chosen worker
+//	baton [lead] --as WORKER         the same, with a chosen worker
 //	baton guide                      print the lead's guide, for a lead started by hand
 //	baton setup
 //	baton explore --task SPEC.md [--to WORKER] [--dir DIR] [--add-dir DIR]... [budget flags]
@@ -44,7 +44,7 @@ commands:
   (no arguments)           start the lead: your agent CLI as an interactive session in this
                            terminal, already told it is the lead and how to use the workers;
                            baton replaces itself with the CLI (not sandboxed: your own session)
-  lead [--as WORKER]       the same, with a worker chosen for this session (default: the
+  [lead] --as WORKER       the same, with a worker chosen for this session (default: the
                            config's lead, else the first worker)
   guide                    print the lead's guide with the current workers table, for a lead
                            started by hand
@@ -78,6 +78,10 @@ var sandboxCommand = sandbox.Command
 
 // Main runs the command line and returns the exit code.
 func Main(args []string) int {
+	// `baton --as WORKER` is `baton lead --as WORKER`: the lead is what plain baton starts.
+	if len(args) > 0 && (args[0] == "--as" || strings.HasPrefix(args[0], "--as=") || args[0] == "-as" || strings.HasPrefix(args[0], "-as=")) {
+		args = append([]string{"lead"}, args...)
+	}
 	global := flag.NewFlagSet("baton", flag.ContinueOnError)
 	global.SetOutput(io.Discard)
 	showVersion := global.Bool("version", false, "")

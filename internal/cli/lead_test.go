@@ -164,6 +164,16 @@ model = "sonnet"
 	if !slices.Contains(call.argv, "sonnet") {
 		t.Errorf("the worker's model is not in the argv: %q", call.argv)
 	}
+	// plain `baton --as NAME` (and --as=NAME) is the same as `baton lead --as NAME`
+	for _, args := range [][]string{{"--as", "claude"}, {"--as=claude"}} {
+		call := captureExecLead(t)
+		if _, stderr, code := runMain(t, args...); code != 0 {
+			t.Fatalf("%q: code %d, stderr %s", args, code, stderr)
+		}
+		if call.path != filepath.Join(bin, "claude") {
+			t.Errorf("%q: path %q", args, call.path)
+		}
+	}
 	// extra positional arguments are a usage error
 	_, _, code = runMain(t, "lead", "extra")
 	if code != 2 {

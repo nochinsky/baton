@@ -8,6 +8,14 @@ Every worker runs in a bubblewrap sandbox.
 Early work in progress: see [docs/design.md](docs/design.md) for where it's going.
 
 ```sh
+baton                                                  # start your lead agent (lead = in the config)
+baton --as codex                                       # ...or another one, for this session
+```
+
+The lead is your usual agent CLI, in your terminal as always, told how to hand work to the
+others. It (or you) runs:
+
+```sh
 baton explore --task QUESTION.md --dir ~/src/app       # read-only; prints the report
 baton write --task SPEC.md --repo ~/src/app            # edits in a worktree + branch
 baton diff ID                                          # review it

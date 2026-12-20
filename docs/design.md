@@ -49,7 +49,7 @@ thinking level, tier and how many may run at once. Two workers can use the same 
 Vibe pointed at a llama.cpp server, `mistral` is Vibe on Mistral's servers.
 
 ```toml
-lead = "claude"               # milestone 5: who `baton lead` starts (default: the first worker)
+lead = "claude"               # who plain `baton` starts as the lead (default: the first worker)
 
 [[worker]]
 name = "mistral"              # what --to and --as take
@@ -131,9 +131,14 @@ linked in; build leftovers (`__pycache__`, `*.pyc`, tool caches) are never commi
    cross-review. Worker `args` (e.g. a Codex profile). (Google no longer lets Gemini CLI sign
    in with a personal Google account; it points to Antigravity. Gemini CLI with an API key can
    come later.) `baton setup` finds the installed agents and writes the config.
-5. **Every agent as the lead.** `baton guide` and `baton lead [--as WORKER]`, with a lead
-   adapter method for each CLI. The Claude-only mistral-delegate skill and vibe-task are
-   retired in favour of `baton guide`.
+5. **Every agent as the lead** (done). Plain `baton` (or `baton lead [--as WORKER]`) replaces
+   itself with the lead's CLI, interactive and not sandboxed, with the guide loaded the CLI's
+   own way (see the open question below); `baton guide` prints it for a session started by
+   hand. Verified with Claude Code, Codex, Vibe and opencode; Antigravity's initial prompt
+   still needs a check in a real terminal. Next: retire the Claude-only mistral-delegate skill
+   and vibe-task in favour of the guide; `setup` that proves each worker with a tiny real run
+   (`doctor --probe`); `baton challenge PLAN.md` (a worker of another vendor pressure-tests a
+   plan); `baton watch` (live view of running workers in a second terminal).
 6. **Routing.** `--to auto` takes the first worker by tier (free, then cheap, then scarce)
    that has a free slot and isn't cooling down. A run that fails for quota or a rate limit
    puts its worker in a cooldown, and the task moves to the next one. `baton usage` sums
