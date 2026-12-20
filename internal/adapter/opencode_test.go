@@ -68,6 +68,8 @@ func TestOpencodeSandboxXDG(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", data)
 	t.Setenv("XDG_STATE_HOME", state)
 	t.Setenv("XDG_CACHE_HOME", cache)
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
 	if err := os.MkdirAll(filepath.Join(cache, "opencode"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -81,6 +83,9 @@ func TestOpencodeSandboxXDG(t *testing.T) {
 	}
 	if info, err := os.Stat(filepath.Join(state, "opencode")); err != nil || !info.IsDir() {
 		t.Errorf("state dir not created: %v", err)
+	}
+	if info, err := os.Stat(filepath.Join(cfgHome, "opencode")); err != nil || !info.IsDir() {
+		t.Errorf("config dir not created: %v", err)
 	}
 	want := []Mount{{Src: filepath.Join(cache, "opencode"), Dst: filepath.Join(out, "cache", "opencode")}}
 	if !reflect.DeepEqual(needs.Mounts, want) {

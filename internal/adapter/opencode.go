@@ -67,8 +67,8 @@ func (opencode) Lead(l LeadRun) ([]string, map[string]string, error) {
 // Sandbox gives opencode its data directory writable at the same path: its sessions
 // database lives in $XDG_DATA_HOME/opencode (~/.local/share/opencode), created here when
 // missing (the sandbox's read-only filesystem could not create it). opencode also
-// creates $XDG_STATE_HOME/opencode (~/.local/state/opencode) at start and exits when it
-// cannot, so that is created here too; it stays read-only. Its package cache must not
+// creates $XDG_STATE_HOME/opencode and $XDG_CONFIG_HOME/opencode at start and exits when
+// it cannot, so those are created here too; they stay read-only. Its package cache must not
 // be writable — a worker could plant code the user's own opencode runs later — so
 // XDG_CACHE_HOME points at a directory under the run's export dir, created here, and the
 // user's own opencode cache is mounted read-only at <cache>/opencode when it exists:
@@ -82,9 +82,15 @@ func (opencode) Sandbox(r Run) (Needs, error) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return Needs{}, err
 	}
-	stateDir := filepath.Join(xdgDir("XDG_STATE_HOME", home, ".local/state"), "opencode")
-	if err := os.MkdirAll(stateDir, 0o755); err != nil {
-		return Needs{}, err
+	// opencode creates its state and config dirs at start and exits when it cannot (the
+	// sandbox is read-only there), so they are created here; they stay read-only.
+	for _, d := range []string{
+		filepath.Join(xdgDir("XDG_STATE_HOME", home, ".local/state"), "opencode"),
+		filepath.Join(xdgDir("XDG_CONFIG_HOME", home, ".config"), "opencode"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return Needs{}, err
+		}
 	}
 	cacheDir := filepath.Join(r.OutputDir, "cache")
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {

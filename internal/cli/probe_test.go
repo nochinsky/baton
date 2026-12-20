@@ -55,11 +55,11 @@ func fakeProbe(report, stderrText string) int {
 	return 0
 }
 
-// setupProbe points the state, config and home dirs at temp dirs, puts a fake git and
+// setupDoctorProbe points the state, config and home dirs at temp dirs, puts a fake git and
 // bwrap on PATH (doctor only looks them up), configures one worker per spec (name, fake
 // CLI symlink name; the cli is always vibe so the vibe adapter formats and parses the
 // run), and replaces the sandbox with a pass-through.
-func setupProbe(t *testing.T, workers ...[2]string) string {
+func setupDoctorProbe(t *testing.T, workers ...[2]string) string {
 	t.Helper()
 	stateDir := t.TempDir()
 	configHome := t.TempDir()
@@ -99,7 +99,7 @@ func setupProbe(t *testing.T, workers ...[2]string) string {
 
 func TestDoctorProbe(t *testing.T) {
 	t.Run("two workers answer OK: both ok, exit 0", func(t *testing.T) {
-		state := setupProbe(t, [2]string{"alpha", "probeok"}, [2]string{"beta", "probeok"})
+		state := setupDoctorProbe(t, [2]string{"alpha", "probeok"}, [2]string{"beta", "probeok"})
 		stdout, _, code := runMain(t, "doctor", "--probe")
 		if code != 0 {
 			t.Errorf("code %d, want 0:\n%s", code, stdout)
@@ -129,7 +129,7 @@ func TestDoctorProbe(t *testing.T) {
 	})
 
 	t.Run("a worker whose fake fails: FAIL line with its id, exit 1", func(t *testing.T) {
-		state := setupProbe(t, [2]string{"good", "probeok"}, [2]string{"bad", "probefail"})
+		state := setupDoctorProbe(t, [2]string{"good", "probeok"}, [2]string{"bad", "probefail"})
 		stdout, _, code := runMain(t, "doctor", "--probe")
 		if code != 1 {
 			t.Errorf("code %d, want 1:\n%s", code, stdout)
@@ -169,7 +169,7 @@ func TestDoctorProbe(t *testing.T) {
 	})
 
 	t.Run("a worker that answers without OK: FAIL", func(t *testing.T) {
-		setupProbe(t, [2]string{"alpha", "probenook"})
+		setupDoctorProbe(t, [2]string{"alpha", "probenook"})
 		stdout, _, code := runMain(t, "doctor", "--probe")
 		if code != 1 {
 			t.Errorf("code %d, want 1:\n%s", code, stdout)
@@ -180,7 +180,7 @@ func TestDoctorProbe(t *testing.T) {
 	})
 
 	t.Run("doctor without --probe runs no worker", func(t *testing.T) {
-		state := setupProbe(t, [2]string{"alpha", "probeok"})
+		state := setupDoctorProbe(t, [2]string{"alpha", "probeok"})
 		stdout, _, code := runMain(t, "doctor")
 		if code != 0 {
 			t.Errorf("code %d, want 0:\n%s", code, stdout)
@@ -198,7 +198,7 @@ func TestDoctorProbe(t *testing.T) {
 	})
 
 	t.Run("doctor --bogus is a usage error", func(t *testing.T) {
-		setupProbe(t, [2]string{"alpha", "probeok"})
+		setupDoctorProbe(t, [2]string{"alpha", "probeok"})
 		_, _, code := runMain(t, "doctor", "--bogus")
 		if code != 2 {
 			t.Errorf("code %d, want 2", code)

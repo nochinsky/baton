@@ -46,6 +46,15 @@ func Dir() (string, error) {
 	return filepath.Join(home, ".config", "baton"), nil
 }
 
+// Path returns the config file's path: config.toml in Dir().
+func Path() (string, error) {
+	dir, err := Dir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "config.toml"), nil
+}
+
 // StateDir returns the state directory: $XDG_STATE_HOME/baton, default ~/.local/state/baton.
 // Like Dir, it returns an error rather than a relative path when there is no home
 // directory.

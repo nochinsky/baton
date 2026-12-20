@@ -48,13 +48,14 @@ commands:
   (no arguments)           start the lead: your agent CLI as an interactive session in this
                            terminal, already told it is the lead and how to use the workers;
                            baton replaces itself with the CLI (not sandboxed: your own session)
+                           with no config yet, runs setup first
   [lead] --as WORKER       the same, with a worker chosen for this session (default: the
                            config's lead, else the first worker)
   guide                    print the lead's guide with the current workers table, for a lead
                            started by hand
   guide setup              how the lead sets baton up: workers, the lead, local models, two
                            example setups
-  setup                    find the agent CLIs on PATH and write config.toml with one worker per CLI found
+  setup                    find your agent CLIs, check they work, ask which plans you pay for and who leads, write config.toml (without a terminal: one worker per CLI found, no questions)
   explore --task SPEC.md [--to WORKER|auto] [--dir DIR] [--add-dir DIR]... [budget flags]
       read-only research or triage; prints the worker's report
   challenge --task PLAN.md [--dir DIR] [--to WORKER|auto] [budget flags]
@@ -127,6 +128,24 @@ func Main(args []string) int {
 	var cfg config.Config
 	var err error
 	if cmd != "doctor" && cmd != "setup" {
+		if cmd == "lead" {
+			// The lead with no config file yet: run setup first when a person is at
+			// the terminal, else say to run it. Every other command keeps
+			// config.Load's default worker with no file.
+			if path, perr := config.Path(); perr == nil {
+				if _, serr := os.Stat(path); os.IsNotExist(serr) {
+					if !stdinIsTerminal() {
+						fmt.Fprintf(os.Stderr, "baton: no config yet: run baton setup first\n")
+						return 1
+					}
+					fmt.Println("No baton config yet; setting up first.")
+					if err := cmdSetup(nil); err != nil {
+						fmt.Fprintf(os.Stderr, "baton: %v\n", err)
+						return 1
+					}
+				}
+			}
+		}
 		cfg, err = config.Load()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "baton: %v\n", err)
