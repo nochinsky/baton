@@ -29,7 +29,9 @@ Linux only. Needs `git` and `bwrap` (bubblewrap), plus the worker CLIs you use.
 
 A worker is an agent CLI with its settings: Mistral Vibe (`vibe`), Claude Code (`claude`),
 Codex (`codex`), opencode (`opencode`) or Antigravity (`agy`). `baton setup` writes a config
-with one worker per CLI it finds on PATH; edit it from there. `--to` picks a worker (default:
+with one worker per CLI it finds on PATH; edit it from there. Or start `baton` and ask your
+lead to set it up: it follows `baton guide setup` (finding your agents, asking what you pay
+for, testing every worker, and two example setups to start from). `--to` picks a worker (default:
 the first):
 
 ```toml
