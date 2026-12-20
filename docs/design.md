@@ -142,7 +142,17 @@ linked in; build leftovers (`__pycache__`, `*.pyc`, tool caches) are never commi
 
 ## Open questions
 
-- Interactive lead: how each CLI takes extra instructions without editing the user's own
-  config files (verify per CLI in milestone 5).
+- Interactive lead: how each CLI takes baton's guide without editing the user's own config
+  files. Found so far (CLI help, and a real run where marked):
+  - Claude Code: `--append-system-prompt-file FILE`.
+  - Codex: `-c developer_instructions="..."` (verified: followed in a run).
+  - opencode: `OPENCODE_CONFIG_CONTENT='{"instructions":["FILE"]}'` in the environment
+    (verified: followed in a run).
+  - Vibe: a custom agent profile with an `instructions` field, in a directory baton owns,
+    named through the environment: `VIBE_AGENT_PATHS='["DIR"]' vibe --agent baton-lead`
+    (verified: followed in a run).
+  - Antigravity: only an initial prompt (`agy -i "..."`).
+  Every CLI takes an initial prompt, so that is the fallback: weaker than a system prompt (the
+  model may drift from it in a long session), but universal.
 - Routing: is a static tier enough, or should the lead see each worker's recent usage and
   failures (`baton usage`) and choose itself? The second keeps baton simpler.
