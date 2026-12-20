@@ -40,6 +40,10 @@ func dropped(name string) bool {
 			return true
 		}
 	}
+	// Any other key by name: STRIPE_KEY, ENCRYPTION_KEY, PRIVATE_KEY_PATH, SIGNING_KEYS.
+	if strings.HasSuffix(name, "_KEY") || strings.HasSuffix(name, "_KEYS") || strings.Contains(name, "PRIVATE_KEY") {
+		return true
+	}
 	if name == "SSH_AUTH_SOCK" || name == "GPG_AGENT_INFO" {
 		return true
 	}

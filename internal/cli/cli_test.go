@@ -818,45 +818,35 @@ func TestContinueAppendsAfterFinish(t *testing.T) {
 		t.Fatalf("write: code %d, stderr %s", code, stderr)
 	}
 	id := runID(t, state)
+	taskPath := filepath.Join(state, "baton", "runs", id, "task.md")
 	more := filepath.Join(t.TempDir(), "MORE.md")
-	writeFile(t, more, "Also add tests.\n")
-	// the round itself runs, but the review inside finishWrite fails: the second
-	// sandbox command of the continue is broken
-	old := sandboxCommand
-	calls := 0
-	sandboxCommand = func(workdir string, rw []string, needs adapter.Needs, argv []string) ([]string, []string, func(), error) {
-		calls++
-		if calls > 1 {
-			return nil, nil, nil, errors.New("sandbox unavailable")
+	writeFile(t, more, "Also add tests for the corner case.\n")
+	// a round that fails before it is committed leaves task.md alone
+	working := sandboxCommand
+	breakSandbox(t)
+	if _, _, code := runMain(t, "write", "--continue", id, "--task", more); code == 0 {
+		t.Fatal("expected the broken round to fail")
+	}
+	if taskMD := readText(t, taskPath); strings.Contains(taskMD, "Follow-up") {
+		t.Errorf("a failed round left the follow-up in task.md:\n%s", taskMD)
+	}
+	// a committed round with --review: the follow-up is in task.md exactly once, and the
+	// reviewer was given it (the review run's task is the author's task.md at review time)
+	sandboxCommand = working
+	if _, stderr, code := runMain(t, "write", "--continue", id, "--task", more, "--review"); code != 0 {
+		t.Fatalf("continue --review: code %d, stderr %s", code, stderr)
+	}
+	if n := strings.Count(readText(t, taskPath), "Follow-up (round"); n != 1 {
+		t.Errorf("task.md has %d follow-ups, want 1", n)
+	}
+	var reviewTask string
+	for _, r := range run.List() {
+		if r.Of == id {
+			reviewTask = readText(t, filepath.Join(state, "baton", "runs", r.ID, "task.md"))
 		}
-		env := os.Environ()
-		for k, v := range needs.Env {
-			env = append(env, k+"="+v)
-		}
-		return argv, env, func() {}, nil
 	}
-	t.Cleanup(func() { sandboxCommand = old })
-	if _, stderr, code := runMain(t, "write", "--continue", id, "--task", more, "--review"); code == 0 {
-		t.Fatalf("expected the continue to fail at the review, stderr %s", stderr)
-	}
-	taskMD, err := os.ReadFile(filepath.Join(state, "baton", "runs", id, "task.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(taskMD), "Follow-up") {
-		t.Errorf("a failed finish left the follow-up in task.md:\n%s", taskMD)
-	}
-	// retry without the review: the next round runs and the follow-up lands exactly once
-	sandboxCommand = old
-	if _, stderr, code := runMain(t, "write", "--continue", id, "--task", more); code != 0 {
-		t.Fatalf("retry: code %d, stderr %s", code, stderr)
-	}
-	taskMD, err = os.ReadFile(filepath.Join(state, "baton", "runs", id, "task.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := strings.Count(string(taskMD), "Follow-up (round"); n != 1 {
-		t.Errorf("task.md has %d follow-ups, want 1:\n%s", n, taskMD)
+	if !strings.Contains(reviewTask, "corner case") {
+		t.Errorf("the review was not given the follow-up:\n%s", reviewTask)
 	}
 }
 
@@ -1305,4 +1295,14 @@ func TestWriteHoldsItsLock(t *testing.T) {
 	if _, stderr, code := runMain(t, "clean", id); code != 0 {
 		t.Errorf("clean after write: code %d, stderr %s", code, stderr)
 	}
+}
+
+// readText reads a file the test expects to exist.
+func readText(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }

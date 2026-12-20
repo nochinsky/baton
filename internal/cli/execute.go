@@ -505,15 +505,19 @@ func cmdWrite(cfg config.Config, args []string) error {
 	res.Base = tree.Base
 	res.Start = tree.Start
 	res.Linked = tree.Linked
+	// Save the record before anything else can fail, so it points at the new worktree
+	// and branch and `baton clean` can remove them; if even that fails, remove them here
+	// rather than leave them in the repo with no record.
+	if err := run.Save(res); err != nil {
+		worktree.Clean(res, false)
+		return err
+	}
 	runsDir, err := run.RunsDir()
 	if err != nil {
-		return err
+		return failRun(res, err)
 	}
 	if err := os.WriteFile(filepath.Join(runsDir, id, "task.md"), task, 0o644); err != nil {
-		return err
-	}
-	if err := run.Save(res); err != nil {
-		return err
+		return failRun(res, err)
 	}
 	prompt := strings.NewReplacer("{wt}", tree.Worktree, "{context}", "").Replace(writePreamble) + string(task)
 	report, err := runWorker(runRequest{
@@ -592,10 +596,10 @@ func continueWrite(cfg config.Config, b *budget, id string, task []byte, review 
 	if err != nil {
 		return failRun(res, err)
 	}
-	// The follow-up joins task.md only after the round finished cleanly — finishWrite
-	// committed, saved and reviewed it: a failed finish must not leave it behind, or
-	// a retry would find it already appended and add it again.
-	if err := finishWrite(cfg, res, w.Name, report, review, by); err != nil {
+	// The follow-up joins task.md once the round is committed and saved (a round that
+	// failed before that must not leave it behind, or a retry would add it twice), and
+	// before the review, which must judge the diff against the whole task.
+	if err := commitWrite(res, w.Name); err != nil {
 		return err
 	}
 	f, err := os.OpenFile(filepath.Join(d, "task.md"), os.O_APPEND|os.O_WRONLY, 0o644)
@@ -606,18 +610,32 @@ func continueWrite(cfg config.Config, b *budget, id string, task []byte, review 
 		f.Close()
 		return err
 	}
-	return f.Close()
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return presentWrite(cfg, res, report, review, by)
 }
 
 // finishWrite commits the worker's edits, saves the record, and prints the result, the
 // optional review and the Next line (last).
 func finishWrite(cfg config.Config, res *run.Record, worker, report string, review bool, by string) error {
+	if err := commitWrite(res, worker); err != nil {
+		return err
+	}
+	return presentWrite(cfg, res, report, review, by)
+}
+
+// commitWrite commits the worker's edits to the run's branch and saves the record.
+func commitWrite(res *run.Record, worker string) error {
 	if err := worktree.CommitEdits(res, worker); err != nil {
 		return err
 	}
-	if err := run.Save(res); err != nil {
-		return err
-	}
+	return run.Save(res)
+}
+
+// presentWrite prints a committed write round's result, then runs the optional review
+// and prints the Next line (last).
+func presentWrite(cfg config.Config, res *run.Record, report string, review bool, by string) error {
 	printResult(res, report)
 	if review {
 		if res.Commit == res.Start {
