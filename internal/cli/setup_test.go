@@ -46,7 +46,7 @@ func TestSetup(t *testing.T) {
 		}
 		text := string(data)
 		// the comment block explains the keys and tells the user to set models and tiers
-		for _, want := range []string{"#", "name", "cli", "model", "args", "tier", "parallel", "free"} {
+		for _, want := range []string{"#", "name", "cli", "model", "args", "tier", "parallel", "free", "lead"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("config lacks %q:\n%s", want, text)
 			}

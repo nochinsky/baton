@@ -53,6 +53,23 @@ func (agy) Argv(r Run) ([]string, bool) {
 	return append(argv, pointer), false
 }
 
+// Lead starts agy interactively as the lead. agy has no system-prompt option, only an
+// initial prompt, so -i= (the = form, as -p= in Argv) carries a short pointer to the
+// guide file: weaker than a system prompt, but universal. Thinking "off" means no
+// --effort flag, as in Argv. No environment to add.
+func (agy) Lead(l LeadRun) ([]string, map[string]string, error) {
+	prompt := "Read the file " + l.GuideFile + " now: it explains your role in this session." +
+		" Then reply with one line saying you are ready, and wait for my first request."
+	argv := []string{"-i=" + prompt}
+	if l.Model != "" {
+		argv = append(argv, "--model", l.Model)
+	}
+	if l.Thinking != "" && l.Thinking != "off" {
+		argv = append(argv, "--effort", l.Thinking)
+	}
+	return append(argv, l.Args...), nil, nil
+}
+
 // Sandbox gives agy the session bus and a writable bin directory of its own. The bus:
 // agy's sign-in is in the OS keyring, and without the bus it reports "not logged in"
 // and tries to open a browser. The bin directory: agy writes helper binaries to

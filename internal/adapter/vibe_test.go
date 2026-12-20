@@ -1,12 +1,14 @@
 package adapter
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
 
+	"github.com/BurntSushi/toml"
 	"github.com/nochinsky/baton/internal/types"
 )
 
@@ -229,5 +231,63 @@ func TestSandboxNeeds(t *testing.T) {
 	}
 	if _, err := For("nope"); err == nil {
 		t.Error("For(nope): expected an error")
+	}
+}
+
+// TestVibeLead is milestone 5: the lead's vibe gets a custom agent profile written
+// into the private dir, named through VIBE_AGENT_PATHS and selected with --agent.
+func TestVibeLead(t *testing.T) {
+	dir := t.TempDir()
+	guide := "guide line one\nline \"two\" with a \\ backslash and <tags> &\n"
+	argv, env, err := (vibe{}).Lead(LeadRun{
+		GuideFile: filepath.Join(dir, "guide.md"), GuideText: guide, Dir: dir,
+		Model: "m", Thinking: "high", Args: []string{"--extra"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"--agent", "baton-lead", "--model", "m", "--thinking", "high", "--extra"}
+	if !reflect.DeepEqual(argv, want) {
+		t.Errorf("argv:\n got %q\nwant %q", argv, want)
+	}
+	// the env names the profile's directory, JSON-encoded
+	var paths []string
+	if err := json.Unmarshal([]byte(env["VIBE_AGENT_PATHS"]), &paths); err != nil {
+		t.Fatalf("VIBE_AGENT_PATHS is not JSON: %v", err)
+	}
+	agentsDir := filepath.Join(dir, "agents")
+	if !reflect.DeepEqual(paths, []string{agentsDir}) {
+		t.Errorf("VIBE_AGENT_PATHS: %v", paths)
+	}
+	// the profile file decodes as TOML and its instructions are the exact guide text
+	data, err := os.ReadFile(filepath.Join(agentsDir, "baton-lead.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var profile struct {
+		DisplayName  string `toml:"display_name"`
+		Description  string `toml:"description"`
+		Instructions string `toml:"instructions"`
+	}
+	if _, err := toml.Decode(string(data), &profile); err != nil {
+		t.Fatalf("profile is not valid TOML: %v\n%s", err, data)
+	}
+	if profile.DisplayName != "baton lead" {
+		t.Errorf("display_name: %q", profile.DisplayName)
+	}
+	if profile.Description == "" {
+		t.Errorf("description is empty")
+	}
+	if profile.Instructions != guide {
+		t.Errorf("instructions:\n got %q\nwant %q", profile.Instructions, guide)
+	}
+	// thinking "off" means no --thinking flag; no model flag when empty
+	argv, _, err = (vibe{}).Lead(LeadRun{GuideText: "GUIDE", Dir: t.TempDir(), Thinking: "off"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []string{"--agent", "baton-lead"}
+	if !reflect.DeepEqual(argv, want) {
+		t.Errorf("off argv:\n got %q\nwant %q", argv, want)
 	}
 }

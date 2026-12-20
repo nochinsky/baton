@@ -263,3 +263,33 @@ func TestAgyTransient(t *testing.T) {
 		}
 	}
 }
+
+// TestAgyLead is milestone 5: agy has no system-prompt option, so the lead's argv is an
+// initial prompt (-i=, the = form) pointing at the guide file.
+func TestAgyLead(t *testing.T) {
+	argv, env, err := (agy{}).Lead(LeadRun{
+		GuideFile: "/d/guide.md", GuideText: "GUIDE", Dir: "/d",
+		Model: "m", Thinking: "high", Args: []string{"--extra"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"-i=Read the file /d/guide.md now: it explains your role in this session. Then reply with one line saying you are ready, and wait for my first request.",
+		"--model", "m", "--effort", "high", "--extra",
+	}
+	if !reflect.DeepEqual(argv, want) {
+		t.Errorf("argv:\n got %q\nwant %q", argv, want)
+	}
+	if len(env) != 0 {
+		t.Errorf("env: %v", env)
+	}
+	// thinking "off" means no --effort flag, as in Argv
+	argv, _, err = (agy{}).Lead(LeadRun{GuideFile: "/d/guide.md", Thinking: "off"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(argv) != 1 || !strings.HasPrefix(argv[0], "-i=Read the file /d/guide.md now:") {
+		t.Errorf("off argv: %q", argv)
+	}
+}

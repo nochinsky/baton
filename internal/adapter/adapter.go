@@ -4,6 +4,8 @@
 package adapter
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"regexp"
@@ -26,6 +28,17 @@ type Run struct {
 	OutputDir  string   // where the CLI writes its machine-readable export
 	AddDirs    []string // explore: extra readable directories
 	Args       []string // the worker's extra arguments, placed as the adapter documents
+}
+
+// LeadRun describes the interactive lead session for Lead: the worker's own model,
+// thinking and extra args, and the guide baton wrote for it.
+type LeadRun struct {
+	GuideFile string   // the guide, already written to this file
+	GuideText string   // the guide's text
+	Dir       string   // a private directory the adapter may write files into
+	Model     string   // the worker's model, if any
+	Thinking  string   // the worker's thinking level, if any
+	Args      []string // the worker's extra arguments, placed as the adapter documents
 }
 
 // Mount is one host path bound at another path inside the sandbox.
@@ -77,6 +90,10 @@ type Adapter interface {
 	// ParseOutcome reads the exit code, stdout, export dir and stderr log into an
 	// Outcome.
 	ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome
+	// Lead returns how to start the CLI interactively as the lead: the argv after the
+	// command name, and environment to add. guideFile holds the guide (already written);
+	// dir is a private directory the adapter may write files into.
+	Lead(l LeadRun) (argv []string, env map[string]string, err error)
 }
 
 // adapters holds the registered adapters by cli name. Each adapter file registers
@@ -136,4 +153,18 @@ func tailLines(text string, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return strings.Join(lines, " | ")
+}
+
+// tomlBasicString quotes s as a TOML basic string on one line. A JSON string is one
+// (the same escapes); the encoder's HTML escaping is off so <, > and & are not
+// \u-escaped, and Go never escapes /. Used where a CLI takes instructions as a TOML
+// value on its command line or in a profile file.
+func tomlBasicString(s string) string {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(s); err != nil {
+		return `""` // unreachable: a string always encodes into a bytes.Buffer
+	}
+	return strings.TrimSuffix(b.String(), "\n")
 }

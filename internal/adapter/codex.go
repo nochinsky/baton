@@ -48,6 +48,21 @@ func (codex) Argv(r Run) ([]string, bool) {
 	return append(argv, "-"), true
 }
 
+// Lead starts codex interactively as the lead (no exec subcommand): the guide as
+// developer_instructions, quoted as a TOML basic string so it survives the command
+// line exactly. Thinking "off" means no model_reasoning_effort override, as in Argv.
+// No environment to add.
+func (codex) Lead(l LeadRun) ([]string, map[string]string, error) {
+	argv := []string{"-c", "developer_instructions=" + tomlBasicString(l.GuideText)}
+	if l.Model != "" {
+		argv = append(argv, "-m", l.Model)
+	}
+	if l.Thinking != "" && l.Thinking != "off" {
+		argv = append(argv, "-c", `model_reasoning_effort="`+l.Thinking+`"`)
+	}
+	return append(argv, l.Args...), nil, nil
+}
+
 // Sandbox gives codex a private writable home per run: its state is SQLite, so
 // CODEX_HOME points at a directory under the run's export dir, created here. The
 // user's config is mounted into it read-only (config.toml, every profile

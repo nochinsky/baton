@@ -164,11 +164,10 @@ func cmdList(args []string) error {
 	return nil
 }
 
-// cmdWorkers prints one line per configured worker.
-func cmdWorkers(cfg config.Config, args []string) error {
-	if len(args) > 0 {
-		return usageError{"workers takes no arguments"}
-	}
+// workersTable is the `baton workers` table as text: one line per configured worker.
+// `baton workers` prints it, and the lead's guide embeds it.
+func workersTable(cfg config.Config) string {
+	var b strings.Builder
 	for _, w := range cfg.Workers {
 		model := w.Model
 		if model == "" {
@@ -178,7 +177,16 @@ func cmdWorkers(cfg config.Config, args []string) error {
 		if extra == "" {
 			extra = "-"
 		}
-		fmt.Printf("%-16s %-8s %-24s %-8s %d %s\n", w.Name, w.CLI, model, w.Tier, w.Parallel, extra)
+		fmt.Fprintf(&b, "%-16s %-8s %-24s %-8s %d %s\n", w.Name, w.CLI, model, w.Tier, w.Parallel, extra)
 	}
+	return b.String()
+}
+
+// cmdWorkers prints one line per configured worker.
+func cmdWorkers(cfg config.Config, args []string) error {
+	if len(args) > 0 {
+		return usageError{"workers takes no arguments"}
+	}
+	fmt.Print(workersTable(cfg))
 	return nil
 }

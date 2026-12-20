@@ -117,6 +117,7 @@ func TestValidation(t *testing.T) {
 		"bad tier":     "[[worker]]\nname = \"a\"\ncli = \"vibe\"\ntier = \"plenty\"\n",
 		"bad parallel": "[[worker]]\nname = \"a\"\ncli = \"vibe\"\nparallel = -1\n",
 		"no workers":   "title = \"x\"\n",
+		"bad lead":     "lead = \"nope\"\n[[worker]]\nname = \"a\"\ncli = \"vibe\"\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			writeConfig(t, text)
@@ -124,5 +125,36 @@ func TestValidation(t *testing.T) {
 				t.Errorf("expected an error for %s", name)
 			}
 		})
+	}
+}
+
+// TestLeadWorker is milestone 5: the top-level lead key picks the worker `baton` and
+// `baton lead` start; unset, it is the first worker.
+func TestLeadWorker(t *testing.T) {
+	// a lead naming no worker fails validation
+	writeConfig(t, "lead = \"nope\"\n[[worker]]\nname = \"a\"\ncli = \"vibe\"\n")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "lead") {
+		t.Errorf("unknown lead: %v", err)
+	}
+	// a valid lead loads and LeadWorker picks that worker, not the first
+	writeConfig(t, "lead = \"b\"\n[[worker]]\nname = \"a\"\ncli = \"vibe\"\n[[worker]]\nname = \"b\"\ncli = \"claude\"\n")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Lead != "b" {
+		t.Errorf("Lead: %q", cfg.Lead)
+	}
+	if w := cfg.LeadWorker(); w.Name != "b" || w.CLI != "claude" {
+		t.Errorf("LeadWorker: %+v", w)
+	}
+	// no lead key: the first worker
+	writeConfig(t, "[[worker]]\nname = \"a\"\ncli = \"vibe\"\n[[worker]]\nname = \"b\"\ncli = \"claude\"\n")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := cfg.LeadWorker(); w.Name != "a" {
+		t.Errorf("LeadWorker default: %+v", w)
 	}
 }

@@ -64,6 +64,20 @@ func (claude) Argv(r Run) ([]string, bool) {
 	return append(argv, r.Args...), true
 }
 
+// Lead starts claude interactively as the lead: the guide appended to the system
+// prompt, so it holds for the whole session. Thinking "off" means no --effort flag, as
+// in Argv. No environment to add.
+func (claude) Lead(l LeadRun) ([]string, map[string]string, error) {
+	argv := []string{"--append-system-prompt", l.GuideText}
+	if l.Model != "" {
+		argv = append(argv, "--model", l.Model)
+	}
+	if l.Thinking != "" && l.Thinking != "off" {
+		argv = append(argv, "--effort", l.Thinking)
+	}
+	return append(argv, l.Args...), nil, nil
+}
+
 // Sandbox is the CLI's credentials file, bound writable so claude can refresh its
 // token. The rest of ~/.claude and ~/.claude.json stay read-only: a writable settings
 // file would let a worker plant hooks or MCP servers that run outside the sandbox

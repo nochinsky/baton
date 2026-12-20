@@ -46,6 +46,37 @@ func (vibe) Argv(r Run) ([]string, bool) {
 	return append(argv, r.Args...), false
 }
 
+// Lead starts vibe interactively as the lead: a custom agent profile carrying the
+// guide's instructions, written into the private dir and named through VIBE_AGENT_PATHS
+// so the user's own vibe config is never touched; --agent selects it. Thinking "off"
+// means no --thinking flag here (unlike Argv, which passes it through: a run's sandbox
+// has no default to fall back to, the lead session does).
+func (vibe) Lead(l LeadRun) ([]string, map[string]string, error) {
+	agentsDir := filepath.Join(l.Dir, "agents")
+	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+		return nil, nil, err
+	}
+	profile := "display_name = \"baton lead\"\n" +
+		"description = \"Leads a baton session: hands work to the other agents.\"\n" +
+		"instructions = " + tomlBasicString(l.GuideText) + "\n"
+	if err := os.WriteFile(filepath.Join(agentsDir, "baton-lead.toml"), []byte(profile), 0o644); err != nil {
+		return nil, nil, err
+	}
+	paths, err := json.Marshal([]string{agentsDir})
+	if err != nil {
+		return nil, nil, err
+	}
+	argv := []string{"--agent", "baton-lead"}
+	if l.Model != "" {
+		argv = append(argv, "--model", l.Model)
+	}
+	if l.Thinking != "" && l.Thinking != "off" {
+		argv = append(argv, "--thinking", l.Thinking)
+	}
+	argv = append(argv, l.Args...)
+	return argv, map[string]string{"VIBE_AGENT_PATHS": string(paths)}, nil
+}
+
 // Sandbox is vibe's log dir, bound writable, with session logging turned off (the
 // run's report is the record) and the session bus on: vibe reads its Mistral sign-in
 // from the OS keyring over the bus.

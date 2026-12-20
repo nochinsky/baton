@@ -28,6 +28,7 @@ type Worker struct {
 
 // Config is baton's configuration.
 type Config struct {
+	Lead    string   `toml:"lead"` // optional: the worker `baton` and `baton lead` start; default the first
 	Workers []Worker `toml:"worker"`
 }
 
@@ -111,5 +112,22 @@ func (c *Config) validate() error {
 			return fmt.Errorf("worker %q: parallel must be at least 1", w.Name)
 		}
 	}
+	if c.Lead != "" && !seen[c.Lead] {
+		return fmt.Errorf("lead %q does not name a worker", c.Lead)
+	}
 	return nil
+}
+
+// LeadWorker returns the worker `baton` and `baton lead` start: the one the top-level
+// lead key names, or the first worker when it is unset. Load has already validated that
+// a set lead names a worker.
+func (c Config) LeadWorker() Worker {
+	if c.Lead != "" {
+		for _, w := range c.Workers {
+			if w.Name == c.Lead {
+				return w
+			}
+		}
+	}
+	return c.Workers[0]
 }

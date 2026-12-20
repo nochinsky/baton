@@ -40,6 +40,25 @@ func (opencode) Argv(r Run) ([]string, bool) {
 	return append(argv, r.Args...), true
 }
 
+// Lead starts opencode interactively as the lead (no run subcommand): opencode takes
+// instructions from its config, so the guide file is named in OPENCODE_CONFIG_CONTENT
+// rather than in argv. Thinking is ignored, as in Argv: opencode puts variants in the
+// model name.
+func (opencode) Lead(l LeadRun) ([]string, map[string]string, error) {
+	var argv []string
+	if l.Model != "" {
+		argv = append(argv, "-m", l.Model)
+	}
+	argv = append(argv, l.Args...)
+	content, err := json.Marshal(struct {
+		Instructions []string `json:"instructions"`
+	}{Instructions: []string{l.GuideFile}})
+	if err != nil {
+		return nil, nil, err
+	}
+	return argv, map[string]string{"OPENCODE_CONFIG_CONTENT": string(content)}, nil
+}
+
 // Sandbox gives opencode its data directory writable at the same path: its sessions
 // database lives in ~/.local/share/opencode, created here when missing (the sandbox's
 // read-only filesystem could not create it). Its package cache must not be writable — a

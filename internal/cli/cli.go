@@ -1,5 +1,8 @@
 // Package cli is baton's command line.
 //
+//	baton                            start the lead: your agent CLI, interactive, with the guide
+//	baton lead [--as WORKER]         the same, with a chosen worker
+//	baton guide                      print the lead's guide, for a lead started by hand
 //	baton setup
 //	baton explore --task SPEC.md [--to WORKER] [--dir DIR] [--add-dir DIR]... [budget flags]
 //	baton write --task SPEC.md --repo REPO [--to WORKER] [--base REF] [--review] [budget flags]
@@ -8,8 +11,10 @@
 //	baton show ID | diff ID | apply ID [--keep] | clean ID [--keep-branch] | list
 //	baton workers
 //	baton doctor
+//	baton help
 //
-// Every worker runs in a bubblewrap sandbox; see internal/sandbox.
+// Every worker runs in a bubblewrap sandbox; see internal/sandbox. The lead is not
+// sandboxed: it is the user's own session, and baton replaces itself with the CLI.
 package cli
 
 import (
@@ -36,6 +41,13 @@ sandbox: read-only for explore, its own git worktree for write. Nothing reaches 
 working copy until ` + "`baton apply`" + `.
 
 commands:
+  (no arguments)           start the lead: your agent CLI as an interactive session in this
+                           terminal, already told it is the lead and how to use the workers;
+                           baton replaces itself with the CLI (not sandboxed: your own session)
+  lead [--as WORKER]       the same, with a worker chosen for this session (default: the
+                           config's lead, else the first worker)
+  guide                    print the lead's guide with the current workers table, for a lead
+                           started by hand
   setup                    find the agent CLIs on PATH and write config.toml with one worker per CLI found
   explore --task SPEC.md [--to WORKER] [--dir DIR] [--add-dir DIR]... [budget flags]
       read-only research or triage; prints the worker's report
@@ -52,6 +64,7 @@ commands:
   list                     recent runs
   workers                  one line per worker: name, cli, model, tier, parallel, args
   doctor                   check the config, git, bwrap and each worker's CLI
+  help                     show this usage
 
 budget flags: --id ID --max-turns N --max-tokens N --time-limit SECONDS --model M --thinking L
 
@@ -81,11 +94,11 @@ func Main(args []string) int {
 		return 0
 	}
 	rest := global.Args()
-	if len(rest) == 0 {
-		fmt.Fprint(os.Stderr, usage)
-		return 2
+	// No arguments starts the lead; `baton help` (or -h/--help) prints the usage.
+	cmd := "lead"
+	if len(rest) > 0 {
+		cmd, rest = rest[0], rest[1:]
 	}
-	cmd, rest := rest[0], rest[1:]
 	if cmd == "help" {
 		fmt.Print(usage)
 		return 0
@@ -107,6 +120,10 @@ func Main(args []string) int {
 	}
 	run.Prune()
 	switch cmd {
+	case "lead":
+		err = cmdLead(cfg, rest)
+	case "guide":
+		err = cmdGuide(cfg, rest)
 	case "explore":
 		err = cmdExplore(cfg, rest)
 	case "write":

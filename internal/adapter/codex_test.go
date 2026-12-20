@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BurntSushi/toml"
 	"github.com/nochinsky/baton/internal/types"
 )
 
@@ -325,5 +326,62 @@ func TestCodexTransient(t *testing.T) {
 		if oc.Transient != tc.want {
 			t.Errorf("%q: transient %v, want %v", tc.msg, oc.Transient, tc.want)
 		}
+	}
+}
+
+// TestCodexLead is milestone 5: the lead's codex argv carries the guide as
+// developer_instructions, quoted as a TOML basic string.
+func TestCodexLead(t *testing.T) {
+	argv, env, err := (codex{}).Lead(LeadRun{
+		GuideFile: "/d/guide.md", GuideText: "GUIDE", Dir: "/d",
+		Model: "o3", Thinking: "high", Args: []string{"-p", "local"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"-c", `developer_instructions="GUIDE"`, "-m", "o3", "-c", `model_reasoning_effort="high"`, "-p", "local"}
+	if !reflect.DeepEqual(argv, want) {
+		t.Errorf("argv:\n got %q\nwant %q", argv, want)
+	}
+	if len(env) != 0 {
+		t.Errorf("env: %v", env)
+	}
+	// thinking "off" means no model_reasoning_effort override, as in Argv
+	argv, _, err = (codex{}).Lead(LeadRun{GuideText: "GUIDE", Thinking: "off"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []string{"-c", `developer_instructions="GUIDE"`}
+	if !reflect.DeepEqual(argv, want) {
+		t.Errorf("off argv:\n got %q\nwant %q", argv, want)
+	}
+}
+
+// TestCodexLeadQuotingRoundTrips is milestone 5: the TOML basic string codex's Lead
+// puts in developer_instructions decodes back to the exact guide text — quotes,
+// backslashes, newlines and <>& included — and <, >, & are not \u-escaped.
+func TestCodexLeadQuotingRoundTrips(t *testing.T) {
+	guide := "line one\nline \"two\" with a \\ backslash and <tags> & \"quotes\"\nthird line\n"
+	argv, _, err := (codex{}).Lead(LeadRun{GuideText: guide})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(argv) != 2 || argv[0] != "-c" || !strings.HasPrefix(argv[1], "developer_instructions=") {
+		t.Fatalf("argv: %q", argv)
+	}
+	quoted := strings.TrimPrefix(argv[1], "developer_instructions=")
+	for _, raw := range []string{"<", ">", "&"} {
+		if !strings.Contains(quoted, raw) {
+			t.Errorf("quoted string \\u-escapes %q: %s", raw, quoted)
+		}
+	}
+	var doc struct {
+		DeveloperInstructions string `toml:"developer_instructions"`
+	}
+	if _, err := toml.Decode("developer_instructions = "+quoted, &doc); err != nil {
+		t.Fatalf("the quoted string is not valid TOML: %v\n%s", err, quoted)
+	}
+	if doc.DeveloperInstructions != guide {
+		t.Errorf("round trip:\n got %q\nwant %q", doc.DeveloperInstructions, guide)
 	}
 }

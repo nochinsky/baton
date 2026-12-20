@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -298,5 +299,41 @@ func TestOpencodeTransient(t *testing.T) {
 		if oc.Transient != tc.want {
 			t.Errorf("%q: transient %v, want %v", tc.msg, oc.Transient, tc.want)
 		}
+	}
+}
+
+// TestOpencodeLead is milestone 5: the lead's opencode takes no argv instructions; the
+// guide file goes in OPENCODE_CONFIG_CONTENT's instructions, JSON-encoded.
+func TestOpencodeLead(t *testing.T) {
+	argv, env, err := (opencode{}).Lead(LeadRun{
+		GuideFile: "/d/guide.md", GuideText: "GUIDE", Dir: "/d",
+		Model: "provider/model", Args: []string{"--extra"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"-m", "provider/model", "--extra"}
+	if !reflect.DeepEqual(argv, want) {
+		t.Errorf("argv:\n got %q\nwant %q", argv, want)
+	}
+	if len(env) != 1 {
+		t.Errorf("env: %v", env)
+	}
+	var content struct {
+		Instructions []string `json:"instructions"`
+	}
+	if err := json.Unmarshal([]byte(env["OPENCODE_CONFIG_CONTENT"]), &content); err != nil {
+		t.Fatalf("OPENCODE_CONFIG_CONTENT is not JSON: %v", err)
+	}
+	if !reflect.DeepEqual(content.Instructions, []string{"/d/guide.md"}) {
+		t.Errorf("instructions: %v", content.Instructions)
+	}
+	// no model: no -m flag, and thinking is ignored as in Argv
+	argv, _, err = (opencode{}).Lead(LeadRun{GuideFile: "/d/guide.md", Thinking: "off"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(argv) != 0 {
+		t.Errorf("argv: %q", argv)
 	}
 }

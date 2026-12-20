@@ -208,3 +208,31 @@ func TestClaudeSandboxNeeds(t *testing.T) {
 		t.Errorf("For(claude): %v", err)
 	}
 }
+
+// TestClaudeLead is milestone 5: the lead's claude argv carries the guide in
+// --append-system-prompt, then the worker's model, thinking and args.
+func TestClaudeLead(t *testing.T) {
+	argv, env, err := (claude{}).Lead(LeadRun{
+		GuideFile: "/d/guide.md", GuideText: "GUIDE", Dir: "/d",
+		Model: "sonnet", Thinking: "high", Args: []string{"--extra", "x"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"--append-system-prompt", "GUIDE", "--model", "sonnet", "--effort", "high", "--extra", "x"}
+	if !reflect.DeepEqual(argv, want) {
+		t.Errorf("argv:\n got %q\nwant %q", argv, want)
+	}
+	if len(env) != 0 {
+		t.Errorf("env: %v", env)
+	}
+	// thinking "off" means no --effort flag, as in Argv; no model flag when empty
+	argv, _, err = (claude{}).Lead(LeadRun{GuideText: "GUIDE", Thinking: "off"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []string{"--append-system-prompt", "GUIDE"}
+	if !reflect.DeepEqual(argv, want) {
+		t.Errorf("off argv:\n got %q\nwant %q", argv, want)
+	}
+}

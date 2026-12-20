@@ -104,6 +104,7 @@ func setupConfigText(clis []string) string {
 	b.WriteString("#   args      optional extra arguments for the CLI\n")
 	b.WriteString("#   tier      free | cheap | scarce: the order routing tries workers in\n")
 	b.WriteString("#   parallel  how many runs at once, across every lead on the machine\n")
+	b.WriteString("#   lead      top-level key, not a worker key: the worker `baton` and `baton lead` start (default: the first worker)\n")
 	b.WriteString("#\n")
 	b.WriteString("# Set each worker's model and tier to what you pay for: a CLI on a local model\n")
 	b.WriteString("# is free. This file was written by `baton setup`: one worker per CLI found on\n")
