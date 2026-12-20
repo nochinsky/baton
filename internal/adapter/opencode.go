@@ -1,0 +1,252 @@
+package adapter
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// opencode is the opencode CLI adapter (opencode run).
+type opencode struct{}
+
+func init() { register("opencode", opencode{}) }
+
+func (opencode) Name() string { return "opencode" }
+
+// Argv builds the opencode argv for a run; the prompt goes on stdin. --standalone runs a
+// private server instead of the user's background service, --format json puts the event
+// lines on stdout, and --auto approves tool calls: baton's bubblewrap is the sandbox,
+// not opencode's own permissions. Read-only runs add --agent plan, opencode's built-in
+// read-only agent; bubblewrap is what actually enforces read-only. The model is
+// provider/model as opencode takes it (-m). Thinking is ignored: opencode puts variants
+// in the model name (provider/model#variant), so set it in the worker's model. MaxTurns
+// and MaxTokens have no flags and are ignored; the time limit is baton's. opencode works
+// in the process's working directory, which the sandbox sets to the run's workdir, and
+// every directory bubblewrap leaves readable needs no flag, so AddDirs add nothing. The
+// worker's extra Args go last.
+func (opencode) Argv(r Run) ([]string, bool) {
+	argv := []string{"run", "--standalone", "--format", "json", "--auto"}
+	if r.ReadOnly {
+		argv = append(argv, "--agent", "plan")
+	}
+	if r.Model != "" {
+		argv = append(argv, "-m", r.Model)
+	}
+	return append(argv, r.Args...), true
+}
+
+// Sandbox gives opencode its data directory writable at the same path: its sessions
+// database lives in ~/.local/share/opencode, created here when missing (the sandbox's
+// read-only filesystem could not create it). Its package cache must not be writable — a
+// worker could plant code the user's own opencode runs later — so XDG_CACHE_HOME points
+// at a directory under the run's export dir, created here, and the user's
+// ~/.cache/opencode is mounted read-only at <cache>/opencode when it exists: the run
+// reads the existing cache and its own writes stay in the run's directory.
+func (opencode) Sandbox(r Run) (Needs, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return Needs{}, err
+	}
+	dataDir := filepath.Join(home, ".local", "share", "opencode")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return Needs{}, err
+	}
+	cacheDir := filepath.Join(r.OutputDir, "cache")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return Needs{}, err
+	}
+	needs := Needs{RW: []string{dataDir}, Env: map[string]string{"XDG_CACHE_HOME": cacheDir}}
+	userCache := filepath.Join(home, ".cache", "opencode")
+	if _, err := os.Stat(userCache); err == nil {
+		needs.Mounts = append(needs.Mounts, Mount{Src: userCache, Dst: filepath.Join(cacheDir, "opencode")})
+	}
+	return needs, nil
+}
+
+// opencodeEvent is one JSON line of `opencode run --format json` stdout. Only the fields
+// baton reads are decoded; unknown events and fields are ignored.
+type opencodeEvent struct {
+	Type  string          `json:"type"`
+	Error json.RawMessage `json:"error"`
+	Part  *opencodePart   `json:"part"`
+}
+
+// opencodePart is the part object of an event: a text part carries text, a step-finish
+// part carries reason, cost and tokens.
+type opencodePart struct {
+	ID        string          `json:"id"`
+	MessageID string          `json:"messageID"`
+	Text      string          `json:"text"`
+	Reason    string          `json:"reason"`
+	Cost      *float64        `json:"cost"`
+	Tokens    *opencodeTokens `json:"tokens"`
+}
+
+// opencodeTokens is the tokens object of a step-finish part.
+type opencodeTokens struct {
+	Input     int64 `json:"input"`
+	Output    int64 `json:"output"`
+	Reasoning int64 `json:"reasoning"`
+	Cache     struct {
+		Read  int64 `json:"read"`
+		Write int64 `json:"write"`
+	} `json:"cache"`
+}
+
+// ParseOutcome reads an opencode run's outcome from the JSON lines on stdout. The report
+// is the text parts of the last message that has any, in the order they first arrived,
+// separated by blank lines (each text event carries its whole part, as opencode 2.6.4
+// emits it; a part sent again replaces its earlier text), and the status comes from its STATUS line, as with
+// the other adapters. The run failed when an error event arrived, no step_finish was
+// seen, or the exit code is non-zero; the error is then those messages plus the last 5
+// stderr lines, as for codex. The usage sums over all step_finish events: input tokens
+// include the cache reads, output tokens include the reasoning tokens, cost sums the
+// reported costs, and the stop reason is the last step_finish's. A failure message naming
+// an overloaded server (500, 502, 503, 529) is transient; 429, rate limit and quota are
+// not — the same rule as codex.
+func (opencode) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome {
+	var oc Outcome
+	var failures []string
+	parts := map[string][]string{}  // messageID -> its text part ids, in first-arrival order
+	partText := map[string]string{} // part id -> its latest text
+	var order []string              // messageIDs in the order their first text part arrived
+	var in, cached, out int64
+	var cost float64
+	var sawTokens, sawCost bool
+	var stopReason string
+	sawFinish := false
+	failed := code != 0
+	for _, line := range strings.Split(stdout, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var e opencodeEvent
+		if json.Unmarshal([]byte(line), &e) != nil {
+			continue // not a JSON line: skipped, leniently
+		}
+		switch e.Type {
+		case "text":
+			if e.Part == nil {
+				continue
+			}
+			id := e.Part.MessageID
+			if _, ok := parts[id]; !ok {
+				order = append(order, id)
+			}
+			// A part without an id is its own part.
+			pid := e.Part.ID
+			if pid == "" {
+				pid = fmt.Sprintf("%s#%d", id, len(parts[id]))
+			}
+			if _, ok := partText[pid]; !ok {
+				parts[id] = append(parts[id], pid)
+			}
+			partText[pid] = e.Part.Text
+		case "step_finish":
+			sawFinish = true
+			if e.Part == nil {
+				continue
+			}
+			if t := e.Part.Tokens; t != nil {
+				sawTokens = true
+				in += t.Input + t.Cache.Read
+				cached += t.Cache.Read
+				out += t.Output + t.Reasoning
+			}
+			if e.Part.Cost != nil {
+				sawCost = true
+				cost += *e.Part.Cost
+			}
+			stopReason = e.Part.Reason // the last step_finish wins
+		case "error":
+			failed = true
+			failures = append(failures, opencodeErrorMessage(e.Error))
+		}
+	}
+	if !sawFinish {
+		failed = true
+	}
+	for i := len(order) - 1; i >= 0; i-- {
+		if ids := parts[order[i]]; len(ids) > 0 {
+			texts := make([]string, 0, len(ids))
+			for _, pid := range ids {
+				if s := strings.TrimSpace(partText[pid]); s != "" {
+					texts = append(texts, s)
+				}
+			}
+			oc.Report = strings.Join(texts, "\n\n")
+			break
+		}
+	}
+	if sawFinish {
+		u := &Usage{StopReason: stopReason}
+		if sawTokens {
+			u.InputTokens = &in
+			u.CachedInputTokens = &cached
+			u.OutputTokens = &out
+		}
+		if sawCost {
+			u.CostUSD = &cost
+		}
+		oc.Usage = u
+	}
+	if !failed {
+		if s, ok := reportStatus(oc.Report); ok {
+			oc.Status = s
+		} else {
+			oc.Status = "unknown"
+		}
+		return oc
+	}
+	oc.Status = "failed"
+	for _, msg := range failures {
+		if codexTransient(msg) {
+			oc.Transient = true
+			break
+		}
+	}
+	msg := strings.Join(failures, " | ")
+	if tail := tailLines(stderrText(stderrLog), 5); tail != "" {
+		if msg != "" {
+			msg += ": "
+		}
+		msg += tail
+	}
+	oc.Error = msg
+	return oc
+}
+
+// opencodeErrorMessage renders an error event's error field as the failure message: its
+// message string when it carries one (error.message or error.data.message), a plain
+// string as itself, anything else as compact JSON.
+func opencodeErrorMessage(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var obj struct {
+		Message string `json:"message"`
+		Data    *struct {
+			Message string `json:"message"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		if obj.Message != "" {
+			return obj.Message
+		}
+		if obj.Data != nil && obj.Data.Message != "" {
+			return obj.Data.Message
+		}
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err == nil {
+		return buf.String()
+	}
+	return string(raw)
+}
