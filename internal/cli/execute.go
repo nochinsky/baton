@@ -117,7 +117,11 @@ type attemptResult struct {
 // as vibe-task's run_vibe did. A transient failure is retried once, in a fresh export
 // dir; the second outcome is final. It returns the report.
 func runWorker(req runRequest) (string, error) {
-	d := filepath.Join(run.RunsDir(), req.res.ID)
+	runsDir, err := run.RunsDir()
+	if err != nil {
+		return "", err
+	}
+	d := filepath.Join(runsDir, req.res.ID)
 	rnd := req.res.Rounds + 1
 	promptFile := filepath.Join(d, fmt.Sprintf("prompt-%d.md", rnd))
 	if err := os.WriteFile(promptFile, []byte(req.prompt), 0o644); err != nil {
@@ -374,7 +378,11 @@ func cmdExplore(cfg config.Config, args []string) error {
 	if err := run.Save(res); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(run.RunsDir(), id, "task.md"), task, 0o644); err != nil {
+	runsDir, err := run.RunsDir()
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(runsDir, id, "task.md"), task, 0o644); err != nil {
 		return err
 	}
 	var resolved []string
@@ -462,28 +470,46 @@ func cmdWrite(cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
-	tree, err := worktree.Create(repo, id, w.Name, *baseFlag)
+	// Hold the run's lock for the whole command, so no other baton command (apply,
+	// clean, review, a follow-up round) can touch the run while this one works on it.
+	lock, err := run.LockRun(id)
 	if err != nil {
 		return err
 	}
+	defer lock.Release()
 	title := run.FirstLine(string(task))
 	if r := []rune(title); len(r) > 72 {
 		title = string(r[:72])
 	}
+	// The record exists from the moment the id is claimed, with no status yet: a baton
+	// killed before the worktree exists leaves a run that list shows and clean can
+	// remove, and Prune's "no result.json after a day" rule cannot delete it.
 	res := &run.Record{
-		ID:       id,
-		Mode:     types.ModeWrite,
-		Worker:   w.Name,
-		Repo:     repo,
-		Branch:   tree.Branch,
-		Worktree: tree.Worktree,
-		Base:     tree.Base,
-		Title:    title,
-		Start:    tree.Start,
-		Linked:   tree.Linked,
-		Created:  now(),
+		ID:      id,
+		Mode:    types.ModeWrite,
+		Worker:  w.Name,
+		Repo:    repo,
+		Title:   title,
+		Created: now(),
 	}
-	if err := os.WriteFile(filepath.Join(run.RunsDir(), id, "task.md"), task, 0o644); err != nil {
+	if err := run.Save(res); err != nil {
+		return err
+	}
+	tree, err := worktree.Create(repo, id, w.Name, *baseFlag)
+	if err != nil {
+		return failRun(res, err)
+	}
+	// The worktree exists: update the record with what Create made, as today.
+	res.Branch = tree.Branch
+	res.Worktree = tree.Worktree
+	res.Base = tree.Base
+	res.Start = tree.Start
+	res.Linked = tree.Linked
+	runsDir, err := run.RunsDir()
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(runsDir, id, "task.md"), task, 0o644); err != nil {
 		return err
 	}
 	if err := run.Save(res); err != nil {
@@ -503,6 +529,14 @@ func cmdWrite(cfg config.Config, args []string) error {
 
 // continueWrite runs a follow-up round of an earlier write run, with the same worker.
 func continueWrite(cfg config.Config, b *budget, id string, task []byte, review bool, by string) error {
+	// Hold the run's lock for the whole command, read the record under it: an apply or
+	// clean during this round would act on half-finished edits and remove the worktree
+	// under the worker.
+	lock, err := run.LockRun(id)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
 	res, err := run.Load(id)
 	if err != nil {
 		return err
@@ -529,9 +563,16 @@ func continueWrite(cfg config.Config, b *budget, id string, task []byte, review 
 	if err != nil {
 		return err
 	}
-	d := filepath.Join(run.RunsDir(), res.ID)
+	runsDir, err := run.RunsDir()
+	if err != nil {
+		return err
+	}
+	d := filepath.Join(runsDir, res.ID)
 	prev, err := os.ReadFile(filepath.Join(d, "report.md"))
 	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("run %s has no report yet: its first round never finished", id)
+		}
 		return err
 	}
 	original, err := os.ReadFile(filepath.Join(d, "task.md"))

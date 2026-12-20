@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nochinsky/baton/internal/adapter"
+	"github.com/nochinsky/baton/internal/run"
 	"github.com/nochinsky/baton/internal/version"
 )
 
@@ -551,6 +552,34 @@ func TestWorkersShowsArgs(t *testing.T) {
 	}
 }
 
+// TestNoHomeDirIsAnError is robustness C1 item 6: with HOME unset and no XDG dir set,
+// Main reports the config/state dir error instead of falling back to a relative path,
+// which would write baton's state into the current directory.
+func TestNoHomeDirIsAnError(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	// run from a temp dir so a relative fallback would write there, not into the repo
+	oldWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chdir(oldWd) })
+	_, stderr, code := runMain(t, "list")
+	if code != 1 || !strings.Contains(stderr, "no config directory") {
+		t.Errorf("list with no HOME: code %d, stderr %q", code, stderr)
+	}
+	if _, err := os.Stat(".local"); !os.IsNotExist(err) {
+		t.Errorf("state written to a relative path: %v", err)
+	}
+	if _, err := os.Stat(".config"); !os.IsNotExist(err) {
+		t.Errorf("config written to a relative path: %v", err)
+	}
+}
+
 func TestShowAndListAfterRun(t *testing.T) {
 	state := setup(t)
 	dir := t.TempDir()
@@ -1067,5 +1096,213 @@ func TestWriteContinueFailedRoundKeepsTaskMD(t *testing.T) {
 	}
 	if res := loadResult(t, state, id); res["rounds"] != float64(1) {
 		t.Errorf("rounds: %v", res["rounds"])
+	}
+}
+
+// TestWriteContinueNoFinishedRound is robustness C1 item 8: write --continue on a run
+// whose first round never finished (no report.md) says so, instead of surfacing a raw
+// open error.
+func TestWriteContinueNoFinishedRound(t *testing.T) {
+	state := setup(t)
+	repo := newRepo(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Add a feature\nImplement it.\n")
+	// the first round never finishes: the sandbox command fails before the worker runs,
+	// so the run has a record but no report.md
+	breakSandbox(t)
+	if _, _, code := runMain(t, "write", "--task", task, "--repo", repo); code == 0 {
+		t.Fatal("expected the write to fail")
+	}
+	id := runID(t, state)
+	more := filepath.Join(t.TempDir(), "MORE.md")
+	writeFile(t, more, "Also add tests.\n")
+	_, stderr, code := runMain(t, "write", "--continue", id, "--task", more)
+	if code == 0 || !strings.Contains(stderr, "run "+id+" has no report yet: its first round never finished") {
+		t.Errorf("continue with no finished round: code %d, stderr %s", code, stderr)
+	}
+}
+
+// TestWriteRecordFromClaim is robustness C1 item 9: cmdWrite saves its record right
+// after ClaimID, before the worktree exists, so a write that fails at worktree creation
+// still leaves a record — status failed with the error — that list shows and clean can
+// remove.
+func TestWriteRecordFromClaim(t *testing.T) {
+	state := setup(t)
+	repo := newRepo(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Add a feature\nImplement it.\n")
+	// worktree creation fails after the claim: the base ref does not exist
+	if _, _, code := runMain(t, "write", "--task", task, "--repo", repo, "--base", "no-such-ref"); code == 0 {
+		t.Fatal("expected the write to fail")
+	}
+	id := runID(t, state)
+	res := loadResult(t, state, id)
+	errStr, _ := res["error"].(string)
+	if res["mode"] != "write" || res["status"] != "failed" || errStr == "" {
+		t.Errorf("result: %v", res)
+	}
+	// list shows the run
+	stdout, _, code := runMain(t, "list")
+	if code != 0 || !strings.Contains(stdout, id) || !strings.Contains(stdout, "failed") {
+		t.Errorf("list: code %d\n%s", code, stdout)
+	}
+	// clean can remove it
+	if _, stderr, code := runMain(t, "clean", id); code != 0 {
+		t.Errorf("clean: code %d, stderr %s", code, stderr)
+	}
+}
+
+// TestRunLockBusy is robustness C1 item 1: while another baton command holds a run's
+// lock, write --continue, review, apply and clean fail at once with the busy message
+// instead of touching the run; once the lock is free they work again.
+func TestRunLockBusy(t *testing.T) {
+	state, repo := setupReview(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Add a feature\nImplement it.\n")
+	if _, stderr, code := runMain(t, "write", "--task", task, "--repo", repo); code != 0 {
+		t.Fatalf("write: code %d, stderr %s", code, stderr)
+	}
+	id := runID(t, state)
+	held, err := run.LockRun(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { held.Release() })
+	more := filepath.Join(t.TempDir(), "MORE.md")
+	writeFile(t, more, "Also add tests.\n")
+	for _, args := range [][]string{
+		{"write", "--continue", id, "--task", more},
+		{"review", id},
+		{"apply", id},
+		{"clean", id},
+	} {
+		_, stderr, code := runMain(t, args...)
+		if code == 0 || !strings.Contains(stderr, "run "+id+" is busy (another baton command is using it)") {
+			t.Errorf("%v: code %d, stderr %q", args, code, stderr)
+		}
+	}
+	// nothing was touched: no review run was created, the run is still open
+	if ids := runIDs(t, state); len(ids) != 1 {
+		t.Errorf("runs created despite the busy lock: %v", ids)
+	}
+	if res := loadResult(t, state, id); res["applied"] != nil || res["cleaned"] != nil {
+		t.Errorf("run changed despite the busy lock: %v", res)
+	}
+	held.Release()
+	if _, stderr, code := runMain(t, "clean", id); code != 0 {
+		t.Errorf("clean after release: code %d, stderr %s", code, stderr)
+	}
+}
+
+// blockSandbox replaces the sandbox command with one that blocks until released, like
+// TestLiveRunHasRecord's; it returns a function that releases the block.
+func blockSandbox(t *testing.T) (entered <-chan struct{}, release func()) {
+	t.Helper()
+	enterCh := make(chan struct{})
+	releaseCh := make(chan struct{})
+	var enterOnce, releaseOnce sync.Once
+	old := sandboxCommand
+	sandboxCommand = func(workdir string, rw []string, needs adapter.Needs, argv []string) ([]string, []string, func(), error) {
+		enterOnce.Do(func() { close(enterCh) })
+		<-releaseCh
+		return argv, os.Environ(), func() {}, nil
+	}
+	t.Cleanup(func() {
+		sandboxCommand = old
+		releaseOnce.Do(func() { close(releaseCh) })
+	})
+	return enterCh, func() { releaseOnce.Do(func() { close(releaseCh) }) }
+}
+
+// TestApplyDuringContinue is robustness C1 item 1's motivating scenario: an apply during
+// a running write --continue fails at once with the busy message instead of applying
+// half-finished edits and removing the worktree under the worker.
+func TestApplyDuringContinue(t *testing.T) {
+	state := setup(t)
+	repo := newRepo(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Add a feature\nImplement it.\n")
+	if _, stderr, code := runMain(t, "write", "--task", task, "--repo", repo); code != 0 {
+		t.Fatalf("write: code %d, stderr %s", code, stderr)
+	}
+	id := runID(t, state)
+	more := filepath.Join(t.TempDir(), "MORE.md")
+	writeFile(t, more, "Also add tests.\n")
+	entered, release := blockSandbox(t)
+	done := make(chan int, 1)
+	go func() {
+		_, _, code := runMain(t, "write", "--continue", id, "--task", more)
+		done <- code
+	}()
+	select {
+	case <-entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the continue never reached the sandbox")
+	}
+	// apply during the running continue fails at once and touches nothing
+	start := time.Now()
+	_, stderr, code := runMain(t, "apply", id)
+	if code == 0 || !strings.Contains(stderr, "run "+id+" is busy (another baton command is using it)") {
+		t.Errorf("apply during continue: code %d, stderr %s", code, stderr)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Errorf("apply took %v; it should fail at once, not wait for the lock", elapsed)
+	}
+	if res := loadResult(t, state, id); res["applied"] != nil {
+		t.Errorf("applied despite the busy lock: %v", res)
+	}
+	if _, err := os.Stat(filepath.Join(state, "baton", "worktrees", id)); err != nil {
+		t.Errorf("worktree removed under the worker: %v", err)
+	}
+	release()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Errorf("continue: code %d", code)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the continue never finished")
+	}
+	// after the continue finished, apply works
+	if _, stderr, code := runMain(t, "apply", id); code != 0 {
+		t.Errorf("apply after continue: code %d, stderr %s", code, stderr)
+	}
+}
+
+// TestWriteHoldsItsLock is robustness C1 item 1 for a new write: while the write runs it
+// holds its run's lock, so clean fails at once with the busy message instead of removing
+// the worktree under the worker; after the write finishes, clean works.
+func TestWriteHoldsItsLock(t *testing.T) {
+	state := setup(t)
+	repo := newRepo(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Add a feature\nImplement it.\n")
+	entered, release := blockSandbox(t)
+	done := make(chan int, 1)
+	go func() {
+		_, _, code := runMain(t, "write", "--task", task, "--repo", repo)
+		done <- code
+	}()
+	select {
+	case <-entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the write never reached the sandbox")
+	}
+	id := runID(t, state)
+	_, stderr, code := runMain(t, "clean", id)
+	if code == 0 || !strings.Contains(stderr, "run "+id+" is busy (another baton command is using it)") {
+		t.Errorf("clean during write: code %d, stderr %s", code, stderr)
+	}
+	release()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Errorf("write: code %d", code)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the write never finished")
+	}
+	if _, stderr, code := runMain(t, "clean", id); code != 0 {
+		t.Errorf("clean after write: code %d, stderr %s", code, stderr)
 	}
 }

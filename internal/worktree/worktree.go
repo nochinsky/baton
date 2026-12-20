@@ -183,7 +183,13 @@ type Tree struct {
 }
 
 // worktreesDir is where write runs' worktrees live.
-func worktreesDir() string { return filepath.Join(config.StateDir(), "worktrees") }
+func worktreesDir() (string, error) {
+	d, err := config.StateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(d, "worktrees"), nil
+}
 
 // Create adds the worktree and branch baton/<worker>/<id> for a run. With base empty it
 // starts from HEAD plus a snapshot of the repo's uncommitted changes; with a base ref it
@@ -199,10 +205,14 @@ func Create(repo, id, worker, base string) (*Tree, error) {
 		return nil, err
 	}
 	baseSHA := strings.TrimSpace(string(out))
-	if err := os.MkdirAll(worktreesDir(), 0o755); err != nil {
+	wd, err := worktreesDir()
+	if err != nil {
 		return nil, err
 	}
-	wt := filepath.Join(worktreesDir(), id)
+	if err := os.MkdirAll(wd, 0o755); err != nil {
+		return nil, err
+	}
+	wt := filepath.Join(wd, id)
 	branch := "baton/" + worker + "/" + id
 	if _, err := gitOut(repo, "worktree", "add", "-q", "-b", branch, wt, baseSHA); err != nil {
 		return nil, err
@@ -353,7 +363,9 @@ var leftovers = []string{"__pycache__", "*.pyc", ".pytest_cache", ".mypy_cache",
 
 // CommitEdits stages the worktree's changes (but not the linked dep dirs or leftovers)
 // and commits them as "<worker>: <title>" (+ " (round N)"), then records commit, files
-// and diffstat in res. No changes is not an error.
+// and diffstat in res. No changes is not an error. The changed-file list is built with
+// rename detection off (--no-renames): a file renamed to an innocent-looking name still
+// shows under its old name, so the review's secret path filter can exclude it.
 func CommitEdits(res *run.Record, worker string) error {
 	if err := checkGitDir(res.Repo, res.Worktree); err != nil {
 		return err
@@ -384,7 +396,7 @@ func CommitEdits(res *run.Record, worker string) error {
 		return err
 	}
 	res.Commit = strings.TrimSpace(string(head))
-	out, err := gitOut(wt, "diff", "--name-only", res.Start, res.Commit)
+	out, err := gitOut(wt, "diff", "--no-renames", "--name-only", res.Start, res.Commit)
 	if err != nil {
 		return err
 	}
@@ -418,7 +430,9 @@ func Diff(res *run.Record) ([]byte, error) {
 // DiffPaths returns the run's diff (start..commit) limited to the given paths, so a
 // review prompt can leave secret-looking files out. No paths means an empty diff, not
 // the whole diff. Paths are literal: --literal-pathspecs keeps glob characters and
-// pathspec magic in a file name from matching other files.
+// pathspec magic in a file name from matching other files. Rename detection is off
+// (--no-renames), as in CommitEdits' file list: a rename never pairs a listed path with
+// an unlisted one, so an excluded file's name and content stay out of the diff.
 func DiffPaths(res *run.Record, paths []string) ([]byte, error) {
 	if err := checkGitDir(res.Repo, res.Worktree); err != nil {
 		return nil, err
@@ -426,7 +440,7 @@ func DiffPaths(res *run.Record, paths []string) ([]byte, error) {
 	if len(paths) == 0 {
 		return nil, nil
 	}
-	args := append([]string{"--literal-pathspecs", "diff", res.Start, res.Commit, "--"}, paths...)
+	args := append([]string{"--literal-pathspecs", "diff", "--no-renames", res.Start, res.Commit, "--"}, paths...)
 	return gitOut(res.Worktree, args...)
 }
 

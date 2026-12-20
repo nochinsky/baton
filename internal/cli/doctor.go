@@ -41,9 +41,12 @@ func cmdDoctor(args []string) error {
 	if cfgerr != nil {
 		line(false, "config: "+cfgerr.Error())
 	} else {
-		path := filepath.Join(config.Dir(), "config.toml")
-		if _, err := os.Stat(path); err != nil {
-			path = "no config file, defaults"
+		path := "no config file, defaults"
+		if dir, err := config.Dir(); err == nil {
+			path = filepath.Join(dir, "config.toml")
+			if _, err := os.Stat(path); err != nil {
+				path = "no config file, defaults"
+			}
 		}
 		line(true, fmt.Sprintf("config: %s (%d workers)", path, len(cfg.Workers)))
 	}

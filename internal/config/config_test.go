@@ -27,19 +27,45 @@ func TestDirs(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("XDG_STATE_HOME", "")
-	if got := Dir(); got != filepath.Join(home, ".config", "baton") {
-		t.Errorf("Dir: %s", got)
+	if got, err := Dir(); err != nil || got != filepath.Join(home, ".config", "baton") {
+		t.Errorf("Dir: %s %v", got, err)
 	}
-	if got := StateDir(); got != filepath.Join(home, ".local", "state", "baton") {
-		t.Errorf("StateDir: %s", got)
+	if got, err := StateDir(); err != nil || got != filepath.Join(home, ".local", "state", "baton") {
+		t.Errorf("StateDir: %s %v", got, err)
 	}
 	t.Setenv("XDG_CONFIG_HOME", "/tmp/xdg-cfg")
 	t.Setenv("XDG_STATE_HOME", "/tmp/xdg-state")
-	if got := Dir(); got != "/tmp/xdg-cfg/baton" {
-		t.Errorf("Dir: %s", got)
+	if got, err := Dir(); err != nil || got != "/tmp/xdg-cfg/baton" {
+		t.Errorf("Dir: %s %v", got, err)
 	}
-	if got := StateDir(); got != "/tmp/xdg-state/baton" {
-		t.Errorf("StateDir: %s", got)
+	if got, err := StateDir(); err != nil || got != "/tmp/xdg-state/baton" {
+		t.Errorf("StateDir: %s %v", got, err)
+	}
+}
+
+// TestDirsNoHome is robustness C1 item 6: with HOME unset and no XDG dir set, Dir and
+// StateDir return an error instead of falling back to a relative path, which would
+// write baton's config and state into the current directory. An XDG dir still wins.
+func TestDirsNoHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	if dir, err := Dir(); err == nil {
+		t.Errorf("Dir with no HOME: %q, want an error", dir)
+	}
+	if dir, err := StateDir(); err == nil {
+		t.Errorf("StateDir with no HOME: %q, want an error", dir)
+	}
+	if _, err := Load(); err == nil {
+		t.Error("Load with no HOME and no XDG_CONFIG_HOME: want an error")
+	}
+	t.Setenv("XDG_CONFIG_HOME", "/tmp/xdg-cfg")
+	t.Setenv("XDG_STATE_HOME", "/tmp/xdg-state")
+	if dir, err := Dir(); err != nil || dir != "/tmp/xdg-cfg/baton" {
+		t.Errorf("Dir with XDG_CONFIG_HOME: %q %v", dir, err)
+	}
+	if dir, err := StateDir(); err != nil || dir != "/tmp/xdg-state/baton" {
+		t.Errorf("StateDir with XDG_STATE_HOME: %q %v", dir, err)
 	}
 }
 

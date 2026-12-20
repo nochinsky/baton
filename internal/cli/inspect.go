@@ -24,7 +24,11 @@ func cmdShow(args []string) error {
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(filepath.Join(run.RunsDir(), res.ID, "report.md"))
+	runsDir, err := run.RunsDir()
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(filepath.Join(runsDir, res.ID, "report.md"))
 	if err != nil {
 		return fmt.Errorf("run %s has no report yet", res.ID)
 	}
@@ -68,6 +72,11 @@ func cmdApply(args []string) error {
 	if err != nil {
 		return err
 	}
+	lock, err := run.LockRun(id)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
 	res, err := run.Load(id)
 	if err != nil {
 		return err
@@ -107,6 +116,11 @@ func cmdClean(args []string) error {
 	if err != nil {
 		return err
 	}
+	lock, err := run.LockRun(id)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
 	res, err := run.Load(id)
 	if err != nil {
 		return err

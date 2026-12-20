@@ -36,7 +36,11 @@ func cmdSetup(cfg config.Config, args []string) error {
 	if len(found) == 0 {
 		return fmt.Errorf("no known agent CLIs found on PATH (looked for %s)", strings.Join(adapter.Names(), ", "))
 	}
-	path := filepath.Join(config.Dir(), "config.toml")
+	cfgDir, err := config.Dir()
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(cfgDir, "config.toml")
 	_, statErr := os.Stat(path)
 	switch {
 	case statErr == nil:
@@ -62,7 +66,7 @@ func cmdSetup(cfg config.Config, args []string) error {
 	case !os.IsNotExist(statErr):
 		return statErr
 	}
-	if err := os.MkdirAll(config.Dir(), 0o755); err != nil {
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		return err
 	}
 	if err := os.WriteFile(path, []byte(setupConfigText(found)), 0o644); err != nil {

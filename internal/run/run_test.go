@@ -3,6 +3,7 @@ package run
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -13,6 +14,16 @@ import (
 	"github.com/nochinsky/baton/internal/types"
 )
 
+// runsDir returns the runs directory, failing the test when it cannot be determined.
+func runsDir(t *testing.T) string {
+	t.Helper()
+	dir, err := RunsDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestNewID(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	id, err := NewID("# My Task Title\nsome text\n")
@@ -22,7 +33,7 @@ func TestNewID(t *testing.T) {
 	if !regexp.MustCompile(`^\d{4}-\d{6}-my-task-title$`).MatchString(id) {
 		t.Errorf("id %q", id)
 	}
-	if info, err := os.Stat(filepath.Join(RunsDir(), id)); err != nil || !info.IsDir() {
+	if info, err := os.Stat(filepath.Join(runsDir(t), id)); err != nil || !info.IsDir() {
 		t.Errorf("run dir not claimed: %v", err)
 	}
 	id2, err := NewID("# My Task Title\n")
@@ -112,7 +123,7 @@ func TestSaveLoadList(t *testing.T) {
 	if _, err := Load("nope"); err == nil {
 		t.Error("load of a missing run should fail")
 	}
-	if _, err := os.Stat(filepath.Join(RunsDir(), "b-run", "result.json.tmp")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(runsDir(t), "b-run", "result.json.tmp")); !os.IsNotExist(err) {
 		t.Errorf("tmp file left behind: %v", err)
 	}
 	list := List()
@@ -126,7 +137,7 @@ func TestSaveLoadList(t *testing.T) {
 // older baton could leave) cannot break the save, and no temp file is left behind.
 func TestSaveUniqueTempFile(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	dir := filepath.Join(RunsDir(), "run")
+	dir := filepath.Join(runsDir(t), "run")
 	if err := os.MkdirAll(filepath.Join(dir, "result.json.tmp"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +170,7 @@ func TestSaveLoadHitTimeLimit(t *testing.T) {
 	if err := Save(&Record{ID: "limit", Mode: types.ModeExplore, Status: types.StatusDone, HitTimeLimit: true, Created: 1}); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(RunsDir(), "limit", "result.json"))
+	data, err := os.ReadFile(filepath.Join(runsDir(t), "limit", "result.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +203,7 @@ func TestLoadOldStatusText(t *testing.T) {
 		{"done", types.StatusDone, false},
 	} {
 		id := fmt.Sprintf("old-%d", i)
-		dir := filepath.Join(RunsDir(), id)
+		dir := filepath.Join(runsDir(t), id)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -261,7 +272,7 @@ func TestPrune(t *testing.T) {
 	old := time.Now().Add(-15 * 24 * time.Hour)
 	oldSecs := float64(old.Unix())
 	// an interrupted run: no result.json, dir mtime over a day old → pruned
-	interrupted := filepath.Join(RunsDir(), "interrupted")
+	interrupted := filepath.Join(runsDir(t), "interrupted")
 	if err := os.MkdirAll(interrupted, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -288,14 +299,95 @@ func TestPrune(t *testing.T) {
 	}
 	Prune()
 	for _, id := range []string{"interrupted", "old", "oldgone"} {
-		if _, err := os.Stat(filepath.Join(RunsDir(), id)); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(runsDir(t), id)); !os.IsNotExist(err) {
 			t.Errorf("%s should be pruned", id)
 		}
 	}
 	for _, id := range []string{"new", "oldwrite"} {
-		if _, err := os.Stat(filepath.Join(RunsDir(), id)); err != nil {
+		if _, err := os.Stat(filepath.Join(runsDir(t), id)); err != nil {
 			t.Errorf("%s should be kept: %v", id, err)
 		}
+	}
+}
+
+// gitRun runs git in dir, failing the test on a non-zero exit.
+func gitRun(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+// TestPruneDeletesBranch is robustness C1 item 3: when Prune forgets a write run whose
+// repo still exists, it deletes the run's branch there too; a branch already gone (or a
+// repo already gone) is not an error.
+func TestPruneDeletesBranch(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	oldSecs := float64(time.Now().Add(-15 * 24 * time.Hour).Unix())
+	repo := t.TempDir()
+	gitRun(t, repo, "init", "-q")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, repo, "add", "a.txt")
+	gitRun(t, repo, "-c", "user.name=test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false",
+		"commit", "-q", "-m", "add a")
+	gitRun(t, repo, "branch", "baton/mistral/oldwrite")
+	gone := filepath.Join(state, "gone")
+	// an old write run whose worktree is gone and whose repo still exists: forgotten,
+	// and its branch deleted
+	if err := Save(&Record{ID: "oldwrite", Mode: types.ModeWrite, Created: oldSecs, Repo: repo, Branch: "baton/mistral/oldwrite", Worktree: gone}); err != nil {
+		t.Fatal(err)
+	}
+	// an old write run whose branch is already gone: still forgotten, no error
+	if err := Save(&Record{ID: "oldnobranch", Mode: types.ModeWrite, Created: oldSecs, Repo: repo, Branch: "baton/mistral/gone", Worktree: gone}); err != nil {
+		t.Fatal(err)
+	}
+	// an old write run whose repo is gone: forgotten, no error
+	if err := Save(&Record{ID: "oldgonerepo", Mode: types.ModeWrite, Created: oldSecs, Repo: filepath.Join(state, "gone-repo"), Branch: "baton/mistral/x", Worktree: gone}); err != nil {
+		t.Fatal(err)
+	}
+	Prune()
+	for _, id := range []string{"oldwrite", "oldnobranch", "oldgonerepo"} {
+		if _, err := os.Stat(filepath.Join(runsDir(t), id)); !os.IsNotExist(err) {
+			t.Errorf("%s should be pruned", id)
+		}
+	}
+	if out := gitRun(t, repo, "branch", "--list", "baton/*"); strings.TrimSpace(out) != "" {
+		t.Errorf("branch not deleted: %q", out)
+	}
+}
+
+// TestLockRun is robustness C1 item 1's lock primitive: LockRun holds runs/<id>/lock
+// exclusively, fails at once when another holder has it, and gives Load's error for a
+// run that does not exist.
+func TestLockRun(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	if _, err := ClaimID("run1", "task"); err != nil {
+		t.Fatal(err)
+	}
+	l1, err := LockRun("run1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LockRun("run1"); err == nil || !strings.Contains(err.Error(), "run run1 is busy (another baton command is using it)") {
+		t.Errorf("second holder: %v", err)
+	}
+	l1.Release()
+	l2, err := LockRun("run1")
+	if err != nil {
+		t.Fatalf("after release: %v", err)
+	}
+	l2.Release()
+	if _, err := LockRun("nope"); err == nil || !strings.Contains(err.Error(), `no run "nope"`) {
+		t.Errorf("unknown run: %v", err)
+	}
+	if _, err := LockRun("a/b"); err == nil || !strings.Contains(err.Error(), `no run "a/b"`) {
+		t.Errorf("invalid id: %v", err)
 	}
 }
 

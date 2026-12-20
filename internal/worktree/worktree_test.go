@@ -241,6 +241,48 @@ func TestDiffPaths(t *testing.T) {
 	}
 }
 
+// TestCommitEditsNoRenames is robustness C1 item 7: the changed-file list is built with
+// rename detection off, so a secret file renamed to an innocent name still shows under
+// its old name (.env deleted, config.txt added) and the review's path filter can exclude
+// it; the path-limited diff runs with rename detection off too, so it never pairs a
+// listed path with an unlisted one.
+func TestCommitEditsNoRenames(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	repo := newRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, ".env"), []byte("SECRET=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "add .env")
+	tree, err := Create(repo, "0101-010101-rename", "mistral", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer Clean(&run.Record{Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch}, false)
+	// the worker renames .env to config.txt
+	git(t, tree.Worktree, "mv", ".env", "config.txt")
+	res := &run.Record{
+		ID: "0101-010101-rename", Mode: types.ModeWrite, Worker: "mistral",
+		Repo: repo, Branch: tree.Branch, Worktree: tree.Worktree,
+		Title: "test", Start: tree.Start, Rounds: 1,
+	}
+	if err := CommitEdits(res, "mistral"); err != nil {
+		t.Fatal(err)
+	}
+	// with rename detection the list would show only config.txt; with --no-renames it
+	// shows .env deleted and config.txt added
+	if got := strings.Join(res.Files, ","); got != ".env,config.txt" {
+		t.Errorf("files: %q, want .env,config.txt", got)
+	}
+	// the path-limited diff shows .env deleted, not a paired rename
+	patch, err := DiffPaths(res, []string{".env", "config.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(patch), "deleted file mode") || strings.Contains(string(patch), "rename from") {
+		t.Errorf("DiffPaths shows a paired rename:\n%s", patch)
+	}
+}
+
 func TestCreateFromBaseSkipsSnapshot(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	repo := newRepo(t)
@@ -259,39 +301,6 @@ func TestCreateFromBaseSkipsSnapshot(t *testing.T) {
 		t.Errorf("worktree a.txt: %q", data)
 	}
 	Clean(&run.Record{Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch}, false)
-}
-
-func TestProbeGitBehaviors(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	repo := newRepo(t)
-	tree, err := Create(repo, "0101-010101-probe", "mistral", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, _ := os.ReadFile(filepath.Join(tree.Worktree, ".git"))
-	t.Logf("wt .git content: %q", string(data))
-	t.Logf("common-dir: %q", strings.TrimSpace(git(t, repo, "rev-parse", "--git-common-dir")))
-	t.Logf("common-dir abs: %q", strings.TrimSpace(git(t, repo, "rev-parse", "--path-format=absolute", "--git-common-dir")))
-	// lock vs remove --force
-	git(t, repo, "worktree", "lock", tree.Worktree)
-	cmd := exec.Command("git", "-C", repo, "worktree", "remove", "--force", tree.Worktree)
-	out, err := cmd.CombinedOutput()
-	t.Logf("remove --force on locked: err=%v out=%q", err, string(out))
-	if _, serr := os.Stat(tree.Worktree); serr == nil {
-		t.Logf("worktree still exists")
-	}
-	git(t, repo, "worktree", "unlock", tree.Worktree)
-	// branch -D when branch is main repo's HEAD
-	git(t, repo, "symbolic-ref", "HEAD", "refs/heads/"+tree.Branch)
-	cmd = exec.Command("git", "-C", repo, "branch", "-q", "-D", tree.Branch)
-	out, err = cmd.CombinedOutput()
-	t.Logf("branch -D (checked out in main): err=%v out=%q", err, string(out))
-	cmd = exec.Command("git", "-C", repo, "show-ref", "--verify", "-q", "refs/heads/"+tree.Branch)
-	_, err = cmd.CombinedOutput()
-	t.Logf("show-ref existing: err=%v", err)
-	cmd = exec.Command("git", "-C", repo, "show-ref", "--verify", "-q", "refs/heads/nonexistent")
-	_, err = cmd.CombinedOutput()
-	t.Logf("show-ref missing: err=%v", err)
 }
 
 func TestApplyConflictLeavesRepoUnchanged(t *testing.T) {
@@ -478,7 +487,11 @@ func TestCreateFailureLeavesNoWorktree(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "injected snapshot failure") {
 		t.Fatalf("Create: %v", err)
 	}
-	if _, serr := os.Stat(filepath.Join(worktreesDir(), "0101-010101-fail")); !os.IsNotExist(serr) {
+	wd, werr := worktreesDir()
+	if werr != nil {
+		t.Fatal(werr)
+	}
+	if _, serr := os.Stat(filepath.Join(wd, "0101-010101-fail")); !os.IsNotExist(serr) {
 		t.Errorf("worktree left behind: %v", serr)
 	}
 	if out := git(t, repo, "branch", "--list", "baton/mistral/0101-010101-fail"); strings.TrimSpace(out) != "" {

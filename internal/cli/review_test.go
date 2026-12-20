@@ -145,6 +145,11 @@ func TestParseVerdict(t *testing.T) {
 		{"VERDICT: SHIP", types.VerdictShip},
 		{"**VERDICT: ship**", types.VerdictShip},
 		{"**VERDICT: fix-first**", types.VerdictFixFirst},
+		{"VERDICT: ship.", types.VerdictShip},
+		{"VERDICT: fix-first.", types.VerdictFixFirst},
+		{"**VERDICT: ship**.", types.VerdictShip},
+		{"VERDICT: shipit", types.VerdictUnknown},
+		{"VERDICT: ship shape", types.VerdictUnknown},
 		{"VERDICT: rethink\n\non reflection, not so bad\nVERDICT: ship", types.VerdictShip}, // the last one wins
 		{"no verdict line", types.VerdictUnknown},
 		{"STATUS: done", types.VerdictUnknown},
@@ -226,6 +231,41 @@ func TestBuildReviewPromptLeavesOutSecrets(t *testing.T) {
 		if !strings.Contains(prompt, name) {
 			t.Errorf("prompt doesn't name the left-out file %s:\n%s", name, prompt)
 		}
+	}
+}
+
+// TestBuildReviewPromptExcludesRenamedSecret is robustness C1 item 7's prompt half: with
+// the changed-file list built without rename detection, a .env renamed to config.txt
+// shows up as .env and is left out of the review prompt by path, instead of vanishing
+// into a rename pair that the secret filter never sees.
+func TestBuildReviewPromptExcludesRenamedSecret(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	repo := newRepo(t)
+	writeFile(t, filepath.Join(repo, ".env"), "SECRET=1\n")
+	commitAll(t, repo, "add .env")
+	tree, err := worktree.Create(repo, "0101-010101-renamesecret", "mistral", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		worktree.Clean(&run.Record{Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch}, false)
+	})
+	// the worker renames .env to config.txt
+	gitCmd(t, tree.Worktree, "mv", ".env", "config.txt")
+	author := &run.Record{
+		ID: "0101-010101-renamesecret", Mode: types.ModeWrite, Worker: "mistral",
+		Repo: repo, Branch: tree.Branch, Worktree: tree.Worktree,
+		Title: "test", Start: tree.Start, Rounds: 1,
+	}
+	if err := worktree.CommitEdits(author, "mistral"); err != nil {
+		t.Fatal(err)
+	}
+	prompt, err := buildReviewPrompt(author, "task\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "look like secrets: .env") {
+		t.Errorf("prompt doesn't name .env as left out:\n%s", prompt)
 	}
 }
 
@@ -527,6 +567,40 @@ func TestWriteReviewNoReviewer(t *testing.T) {
 	}
 	if out := gitCmd(t, repo, "worktree", "list", "--porcelain"); strings.Count(out, "worktree ") != 1 {
 		t.Errorf("worktree created despite the missing reviewer:\n%s", out)
+	}
+}
+
+// TestReviewSavesAuthorBeforeReviewer is robustness C1 item 2: runReview saves the
+// author's record right after CommitEdits, before the reviewer runs, so a review that
+// fails leaves the record with the commit CommitEdits just made, not the stale one.
+func TestReviewSavesAuthorBeforeReviewer(t *testing.T) {
+	state, repo := setupReview(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Add a feature\nImplement it.\n")
+	if _, stderr, code := runMain(t, "write", "--task", task, "--repo", repo); code != 0 {
+		t.Fatalf("write: code %d, stderr %s", code, stderr)
+	}
+	authorID := runID(t, state)
+	wt := loadResult(t, state, authorID)["worktree"].(string)
+	// an edit made in the worktree since the run: the review commits it
+	writeFile(t, filepath.Join(wt, "late.txt"), "edited after the run\n")
+	breakSandbox(t)
+	if _, _, code := runMain(t, "review", authorID); code == 0 {
+		t.Fatal("expected the review to fail")
+	}
+	head := strings.TrimSpace(gitCmd(t, wt, "rev-parse", "HEAD"))
+	saved := loadResult(t, state, authorID)
+	if saved["commit"] != head {
+		t.Errorf("author record commit %v, want the worktree HEAD %s", saved["commit"], head)
+	}
+	found := false
+	for _, f := range saved["files"].([]any) {
+		if f == "late.txt" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("author record files %v lack late.txt", saved["files"])
 	}
 }
 

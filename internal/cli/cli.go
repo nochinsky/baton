@@ -118,7 +118,12 @@ func Main(args []string) int {
 			return 1
 		}
 	}
-	if err := os.MkdirAll(run.RunsDir(), 0o755); err != nil {
+	runsDir, err := run.RunsDir()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "baton: %v\n", err)
+		return 1
+	}
+	if err := os.MkdirAll(runsDir, 0o755); err != nil {
 		fmt.Fprintf(os.Stderr, "baton: %v\n", err)
 		return 1
 	}

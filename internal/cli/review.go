@@ -41,9 +41,10 @@ var maxInlineDiff = 150000
 // verdictRE matches a report's VERDICT line, as the review preamble asks for: VERDICT:
 // ship, VERDICT: fix-first (or fix first) or VERDICT: rethink, case-insensitive,
 // optionally in bold markers, like the adapters' STATUS regexp. The value must be
-// whole: only whitespace and bold markers may follow it before the end of the line, so
-// "VERDICT: shipit" does not parse as ship.
-var verdictRE = regexp.MustCompile(`(?im)^\s*\**VERDICT:?\**:?\s*\**\s*(ship|fix-first|fix first|rethink)\s*\**\s*$`)
+// whole: only bold markers, an optional final period and whitespace may follow it
+// before the end of the line, so "VERDICT: shipit" does not parse as ship while
+// "VERDICT: ship." and "**VERDICT: ship**" do.
+var verdictRE = regexp.MustCompile(`(?im)^\s*\**VERDICT:?\**:?\s*\**\s*(ship|fix-first|fix first|rethink)\**\.?\s*$`)
 
 // parseVerdict returns the verdict named in the report's last VERDICT line, normalized
 // to ship, fix-first or rethink; VerdictUnknown when there is none.
@@ -160,6 +161,12 @@ func runReview(cfg config.Config, author *run.Record, by string) (*run.Record, s
 	if author.Commit == author.Start {
 		return nil, "", fmt.Errorf("run %s has no changes to review", author.ID)
 	}
+	// Save the author's record now, before the reviewer runs: a baton killed during the
+	// review (or a reviewer that fails) leaves the record with the commit CommitEdits
+	// just made, not the stale one from the write.
+	if err := run.Save(author); err != nil {
+		return nil, "", err
+	}
 	authorCLI := ""
 	if w, err := findWorker(cfg, author.Worker); err == nil {
 		authorCLI = w.CLI
@@ -175,7 +182,11 @@ func runReview(cfg config.Config, author *run.Record, by string) (*run.Record, s
 	if err != nil {
 		return nil, "", err
 	}
-	task, err := os.ReadFile(filepath.Join(run.RunsDir(), author.ID, "task.md"))
+	runsDir, err := run.RunsDir()
+	if err != nil {
+		return nil, "", err
+	}
+	task, err := os.ReadFile(filepath.Join(runsDir, author.ID, "task.md"))
 	if err != nil {
 		return nil, "", err
 	}
@@ -200,7 +211,7 @@ func runReview(cfg config.Config, author *run.Record, by string) (*run.Record, s
 	if err := run.Save(res); err != nil {
 		return nil, "", err
 	}
-	if err := os.WriteFile(filepath.Join(run.RunsDir(), id, "task.md"), task, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(runsDir, id, "task.md"), task, 0o644); err != nil {
 		return nil, "", err
 	}
 	report, err := runWorker(runRequest{
@@ -230,6 +241,14 @@ func cmdReview(cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
+	// The review commits the author's edits and saves the author's record: hold the
+	// author run's lock for the whole command. (A review started by write --review runs
+	// under the write's own lock on the same run.)
+	lock, err := run.LockRun(id)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
 	author, err := run.Load(id)
 	if err != nil {
 		return err

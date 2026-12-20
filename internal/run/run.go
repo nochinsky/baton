@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -103,11 +104,24 @@ func StatusText(status types.Status, hitTimeLimit bool) string {
 	return string(status)
 }
 
-// RunsDir is the directory runs live in.
-func RunsDir() string { return filepath.Join(config.StateDir(), "runs") }
+// RunsDir is the directory runs live in. It returns an error when the state directory
+// cannot be determined (no HOME and no XDG_STATE_HOME), rather than a relative path.
+func RunsDir() (string, error) {
+	d, err := config.StateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(d, "runs"), nil
+}
 
 // SlotsDir is the directory the parallel slot locks live in.
-func SlotsDir() string { return filepath.Join(config.StateDir(), "slots") }
+func SlotsDir() (string, error) {
+	d, err := config.StateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(d, "slots"), nil
+}
 
 var slugRE = regexp.MustCompile(`[a-z0-9]+`)
 
@@ -140,7 +154,11 @@ func FirstLine(task string) string {
 // so parallel launches can't collide.
 func NewID(task string) (string, error) {
 	stem := time.Now().Format("0102-150405") + "-" + slug(FirstLine(task))
-	if err := os.MkdirAll(RunsDir(), 0o755); err != nil {
+	dir, err := RunsDir()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
 	for n := 1; n < 100; n++ {
@@ -148,7 +166,7 @@ func NewID(task string) (string, error) {
 		if n > 1 {
 			id = fmt.Sprintf("%s-%d", stem, n)
 		}
-		err := os.Mkdir(filepath.Join(RunsDir(), id), 0o755)
+		err := os.Mkdir(filepath.Join(dir, id), 0o755)
 		if err == nil {
 			return id, nil
 		}
@@ -171,10 +189,14 @@ func ClaimID(requested, task string) (string, error) {
 	if !idRE.MatchString(requested) {
 		return "", fmt.Errorf("--id may only contain letters, digits, '.', '_' and '-'")
 	}
-	if err := os.MkdirAll(RunsDir(), 0o755); err != nil {
+	dir, err := RunsDir()
+	if err != nil {
 		return "", err
 	}
-	if err := os.Mkdir(filepath.Join(RunsDir(), requested), 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(filepath.Join(dir, requested), 0o755); err != nil {
 		if os.IsExist(err) {
 			return "", fmt.Errorf("run %s already exists", requested)
 		}
@@ -185,7 +207,11 @@ func ClaimID(requested, task string) (string, error) {
 
 // Load reads a run's result.json.
 func Load(id string) (*Record, error) {
-	data, err := os.ReadFile(filepath.Join(RunsDir(), id, "result.json"))
+	dir, err := RunsDir()
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(dir, id, "result.json"))
 	if err != nil {
 		return nil, fmt.Errorf("no run %q (see `baton list`)", id)
 	}
@@ -198,7 +224,11 @@ func Load(id string) (*Record, error) {
 
 // Save writes a run's result.json atomically (tmp file + rename).
 func Save(r *Record) error {
-	dir := filepath.Join(RunsDir(), r.ID)
+	runsDir, err := RunsDir()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(runsDir, r.ID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -232,7 +262,11 @@ func Save(r *Record) error {
 // unreadable ones. Ids are MMDD-… and do not sort across a year boundary, so the sort
 // key is Created, not the id; the id breaks ties between equal timestamps.
 func List() []*Record {
-	entries, err := os.ReadDir(RunsDir())
+	dir, err := RunsDir()
+	if err != nil {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
 	}
@@ -241,7 +275,7 @@ func List() []*Record {
 		if !e.IsDir() {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(RunsDir(), e.Name(), "result.json"))
+		data, err := os.ReadFile(filepath.Join(dir, e.Name(), "result.json"))
 		if err != nil {
 			continue
 		}
@@ -261,9 +295,14 @@ func List() []*Record {
 }
 
 // Prune forgets finished runs after 14 days and interrupted ones (no result.json) after
-// a day; a write run whose worktree still exists is never forgotten.
+// a day; a write run whose worktree still exists is never forgotten. Forgetting a write
+// run deletes its branch in the repo too, when the repo still exists.
 func Prune() {
-	entries, err := os.ReadDir(RunsDir())
+	runsDir, err := RunsDir()
+	if err != nil {
+		return
+	}
+	entries, err := os.ReadDir(runsDir)
 	if err != nil {
 		return
 	}
@@ -273,7 +312,7 @@ func Prune() {
 		if !e.IsDir() {
 			continue
 		}
-		dir := filepath.Join(RunsDir(), e.Name())
+		dir := filepath.Join(runsDir, e.Name())
 		data, err := os.ReadFile(filepath.Join(dir, "result.json"))
 		if err != nil {
 			// No result.json: interrupted before it saved anything; forget it after a day.
@@ -299,15 +338,65 @@ func Prune() {
 			if _, err := os.Stat(r.Worktree); err == nil {
 				continue // the worktree still exists
 			}
+			// The worktree is gone: forget the run and delete its branch in the repo
+			// too, when the repo still exists.
+			deleteBranch(r.Repo, r.Branch)
 		}
 		os.RemoveAll(dir)
 	}
+}
+
+// deleteBranch removes a forgotten write run's branch from its repo. It is best-effort:
+// a repo or branch that is already gone is not an error, and Prune has no way to report
+// one anyway.
+func deleteBranch(repo, branch string) {
+	if repo == "" || branch == "" {
+		return
+	}
+	if _, err := os.Stat(repo); err != nil {
+		return // the repo is gone
+	}
+	cmd := exec.Command("git", "-C", repo, "branch", "-q", "-D", branch)
+	cmd.Run() // ignore the error: the branch may be gone already
 }
 
 const (
 	slotPoll = 5 * time.Second
 	slotWait = 30 * time.Minute
 )
+
+// Lock is a held per-run lock; Release lets go of it.
+type Lock struct{ f *os.File }
+
+// Release releases the run lock.
+func (l *Lock) Release() { l.f.Close() }
+
+// LockRun holds the exclusive lock on a run's lock file (runs/<id>/lock) for the calling
+// command's whole duration. It fails at once when another baton command holds the run,
+// rather than waiting: an apply during a running write --continue would otherwise apply
+// half-finished edits and remove the worktree under the worker. An id that is not a
+// run id, or a run that does not exist, gives the same error Load gives.
+func LockRun(id string) (*Lock, error) {
+	if !idRE.MatchString(id) {
+		return nil, fmt.Errorf("no run %q (see `baton list`)", id)
+	}
+	dir, err := RunsDir()
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, id, "lock"), os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("no run %q (see `baton list`)", id)
+		}
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("run %s is busy (another baton command is using it)", id)
+	}
+	return &Lock{f: f}, nil
+}
 
 // Slot is one held parallel slot; Release lets go of it.
 type Slot struct{ f *os.File }
@@ -318,7 +407,11 @@ func (s *Slot) Release() { s.f.Close() }
 // trySlot makes one attempt at holding one of the worker's parallel slots; it returns
 // nil, nil when every slot is busy.
 func trySlot(worker string, parallel int) (*Slot, error) {
-	dir := filepath.Join(SlotsDir(), worker)
+	slotsDir, err := SlotsDir()
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(slotsDir, worker)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}

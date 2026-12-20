@@ -33,26 +33,40 @@ type Config struct {
 }
 
 // Dir returns the config directory: $XDG_CONFIG_HOME/baton, default ~/.config/baton.
-func Dir() string {
+// It returns an error when there is no home directory (HOME unset): falling back to a
+// relative path would write the config into the current directory.
+func Dir() (string, error) {
 	if d := os.Getenv("XDG_CONFIG_HOME"); d != "" {
-		return filepath.Join(d, "baton")
+		return filepath.Join(d, "baton"), nil
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "baton")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("no config directory (set HOME or XDG_CONFIG_HOME): %w", err)
+	}
+	return filepath.Join(home, ".config", "baton"), nil
 }
 
 // StateDir returns the state directory: $XDG_STATE_HOME/baton, default ~/.local/state/baton.
-func StateDir() string {
+// Like Dir, it returns an error rather than a relative path when there is no home
+// directory.
+func StateDir() (string, error) {
 	if d := os.Getenv("XDG_STATE_HOME"); d != "" {
-		return filepath.Join(d, "baton")
+		return filepath.Join(d, "baton"), nil
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "state", "baton")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("no state directory (set HOME or XDG_STATE_HOME): %w", err)
+	}
+	return filepath.Join(home, ".local", "state", "baton"), nil
 }
 
 // Load reads config.toml from Dir(). With no file there is one default worker.
 func Load() (Config, error) {
-	path := filepath.Join(Dir(), "config.toml")
+	dir, err := Dir()
+	if err != nil {
+		return Config{}, err
+	}
+	path := filepath.Join(dir, "config.toml")
 	if _, err := os.Stat(path); err != nil {
 		if os.IsNotExist(err) {
 			return Config{Workers: []Worker{{Name: "mistral", CLI: "vibe", Tier: "cheap", Parallel: 3}}}, nil

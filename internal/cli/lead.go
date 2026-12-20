@@ -104,7 +104,11 @@ func leadWorker(cfg config.Config, as string) (config.Worker, error) {
 // removing the directories of leads whose pid is no longer running (a lead that was
 // exec'd away or killed leaves its directory behind).
 func leadDir() (string, error) {
-	root := filepath.Join(config.StateDir(), "lead")
+	state, err := config.StateDir()
+	if err != nil {
+		return "", err
+	}
+	root := filepath.Join(state, "lead")
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", err
 	}

@@ -123,9 +123,10 @@ func For(cli string) (Adapter, error) {
 
 // statusRE matches a report's STATUS line, as the preambles ask for: STATUS: done,
 // STATUS: partial or STATUS: blocked, case-insensitive, optionally in bold markers.
-// The value must be whole: only whitespace and bold markers may follow it before the
-// end of the line, so "STATUS: done-ish" does not parse as done.
-var statusRE = regexp.MustCompile(`(?im)^\s*\**STATUS:?\**:?\s*\**\s*(done|partial|blocked)\s*\**\s*$`)
+// The value must be whole: only bold markers, an optional final period and whitespace
+// may follow it before the end of the line, so "STATUS: done-ish" does not parse as
+// done while "STATUS: done." and "**STATUS: done**" do.
+var statusRE = regexp.MustCompile(`(?im)^\s*\**STATUS:?\**:?\s*\**\s*(done|partial|blocked)\**\.?\s*$`)
 
 // reportStatus returns the status named in the report's last STATUS line, and whether
 // the report has one. Both adapters read the status this way, as run_vibe did.

@@ -250,7 +250,11 @@ func TestLeadDirRemovesDeadPids(t *testing.T) {
 	if err := syscall.Kill(deadPid, 0); err == nil {
 		t.Skip("pid unexpectedly running")
 	}
-	root := filepath.Join(config.StateDir(), "lead")
+	state, err := config.StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(state, "lead")
 	dead := filepath.Join(root, strconv.Itoa(deadPid))
 	alive := filepath.Join(root, strconv.Itoa(os.Getpid()))
 	weird := filepath.Join(root, "not-a-pid")
