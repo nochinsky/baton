@@ -1,0 +1,103 @@
+// Package config loads baton's configuration: the workers in config.toml and the state
+// directory. With no config file there is one default worker, mistral (vibe, cheap tier,
+// 3 at once).
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+
+	"github.com/BurntSushi/toml"
+	"github.com/nochinsky/baton/internal/adapter"
+)
+
+// Worker is one [[worker]] entry: a named CLI plus its defaults.
+type Worker struct {
+	Name     string `toml:"name"`
+	CLI      string `toml:"cli"`
+	Model    string `toml:"model"`
+	Thinking string `toml:"thinking"`
+	Tier     string `toml:"tier"`
+	Parallel int    `toml:"parallel"`
+	Command  string `toml:"command"` // optional path to the CLI binary; default the adapter's name on PATH
+}
+
+// Config is baton's configuration.
+type Config struct {
+	Workers []Worker `toml:"worker"`
+}
+
+// Dir returns the config directory: $XDG_CONFIG_HOME/baton, default ~/.config/baton.
+func Dir() string {
+	if d := os.Getenv("XDG_CONFIG_HOME"); d != "" {
+		return filepath.Join(d, "baton")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "baton")
+}
+
+// StateDir returns the state directory: $XDG_STATE_HOME/baton, default ~/.local/state/baton.
+func StateDir() string {
+	if d := os.Getenv("XDG_STATE_HOME"); d != "" {
+		return filepath.Join(d, "baton")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".local", "state", "baton")
+}
+
+// Load reads config.toml from Dir(). With no file there is one default worker.
+func Load() (Config, error) {
+	path := filepath.Join(Dir(), "config.toml")
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return Config{Workers: []Worker{{Name: "mistral", CLI: "vibe", Tier: "cheap", Parallel: 3}}}, nil
+		}
+		return Config{}, err
+	}
+	var cfg Config
+	if _, err := toml.DecodeFile(path, &cfg); err != nil {
+		return Config{}, fmt.Errorf("%s: %v", path, err)
+	}
+	if err := cfg.validate(); err != nil {
+		return Config{}, fmt.Errorf("%s: %v", path, err)
+	}
+	return cfg, nil
+}
+
+var nameRE = regexp.MustCompile(`^[a-z0-9-]+$`)
+
+func (c *Config) validate() error {
+	if len(c.Workers) == 0 {
+		return fmt.Errorf("no [[worker]] entries")
+	}
+	seen := map[string]bool{}
+	for i := range c.Workers {
+		w := &c.Workers[i]
+		if !nameRE.MatchString(w.Name) {
+			return fmt.Errorf("worker %d: name %q must match [a-z0-9-]+", i+1, w.Name)
+		}
+		if seen[w.Name] {
+			return fmt.Errorf("duplicate worker name %q", w.Name)
+		}
+		seen[w.Name] = true
+		if _, err := adapter.For(w.CLI); err != nil {
+			return fmt.Errorf("worker %q: %v", w.Name, err)
+		}
+		switch w.Tier {
+		case "":
+			w.Tier = "cheap"
+		case "free", "cheap", "scarce":
+		default:
+			return fmt.Errorf("worker %q: tier must be free, cheap or scarce", w.Name)
+		}
+		if w.Parallel == 0 {
+			w.Parallel = 1
+		}
+		if w.Parallel < 1 {
+			return fmt.Errorf("worker %q: parallel must be at least 1", w.Name)
+		}
+	}
+	return nil
+}

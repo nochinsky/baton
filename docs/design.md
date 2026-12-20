@@ -72,11 +72,12 @@ copy unstaged and uncommitted. Gitignored `node_modules`, `.venv` and `venv` are
 
 ## Milestones
 
-1. **vibe-task in Go.** The vibe adapter, explore, write (with `--continue`), show, diff, apply,
-   clean, list, workers, the sandbox and the parallel limit. Then the mistral-delegate skill
-   calls baton, and vibe-task and vibe-readonly are retired.
-2. **More workers.** A claude adapter (`claude -p --output-format stream-json`) and the
-   `local` worker. `baton doctor` checks that each configured worker can start.
+1. **vibe-task in Go** (done). The vibe adapter, explore, write (with `--continue`), show,
+   diff, apply, clean, list, workers, the sandbox and the parallel limit. Then the
+   mistral-delegate skill calls baton, and vibe-task and vibe-readonly are retired.
+2. **More workers** (done). A claude adapter (`claude -p --output-format json`, prompt on
+   stdin, hooks off, only its credentials file writable) and the `local` worker (Vibe with a
+   llama.cpp provider: config only). `baton doctor` checks that each worker's CLI starts.
 3. **Review.** `baton review ID [--by WORKER]` gives a write run's task and diff to a worker
    other than its author, read-only. `write --review` does it automatically after the write.
    The Claude Stop-hook review (mistral-autoreview) then becomes a thin caller of baton.

@@ -1,0 +1,233 @@
+// Package cli is baton's command line.
+//
+//	baton explore --task SPEC.md [--to WORKER] [--dir DIR] [--add-dir DIR]... [budget flags]
+//	baton write --task SPEC.md --repo REPO [--to WORKER] [--base REF] [budget flags]
+//	baton write --continue ID --task MORE.md [budget flags]
+//	baton show ID | diff ID | apply ID [--keep] | clean ID [--keep-branch] | list
+//	baton workers
+//	baton doctor
+//
+// Every worker runs in a bubblewrap sandbox; see internal/sandbox.
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/nochinsky/baton/internal/config"
+	"github.com/nochinsky/baton/internal/run"
+	"github.com/nochinsky/baton/internal/sandbox"
+	"github.com/nochinsky/baton/internal/version"
+)
+
+const usage = `usage: baton [command]
+
+Hand work from one coding agent to another. A worker CLI runs each task in a bubblewrap
+sandbox: read-only for explore, its own git worktree for write. Nothing reaches your
+working copy until ` + "`baton apply`" + `.
+
+commands:
+  explore --task SPEC.md [--to WORKER] [--dir DIR] [--add-dir DIR]... [budget flags]
+      read-only research or triage; prints the worker's report
+  write --task SPEC.md --repo REPO [--to WORKER] [--base REF] [budget flags]
+      implement in an isolated git worktree + branch baton/<worker>/<id>
+  write --continue ID --task MORE.md [budget flags]
+      follow-up round in the same worktree, with the same worker
+  show ID                  result, report and diffstat
+  diff ID                  the worker's full diff
+  apply ID [--keep]        apply the diff to the working copy, unstaged
+  clean ID [--keep-branch] remove the worktree (and the branch)
+  list                     recent runs
+  workers                  one line per worker: name, cli, model, tier, parallel
+  doctor                   check the config, git, bwrap and each worker's CLI
+
+budget flags: --id ID --max-turns N --max-tokens N --time-limit SECONDS --model M --thinking L
+
+options:
+  --version      show the version
+`
+
+// sandboxCommand builds the sandboxed command for a worker run. Tests replace it with a
+// pass-through; nothing outside tests may skip the sandbox.
+var sandboxCommand = sandbox.Command
+
+// Main runs the command line and returns the exit code.
+func Main(args []string) int {
+	global := flag.NewFlagSet("baton", flag.ContinueOnError)
+	global.SetOutput(io.Discard)
+	showVersion := global.Bool("version", false, "")
+	if err := global.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Print(usage)
+			return 0
+		}
+		fmt.Fprintf(os.Stderr, "baton: %v\n\n%s", err, usage)
+		return 2
+	}
+	if *showVersion {
+		fmt.Println("baton " + version.Version)
+		return 0
+	}
+	rest := global.Args()
+	if len(rest) == 0 {
+		fmt.Fprint(os.Stderr, usage)
+		return 2
+	}
+	cmd, rest := rest[0], rest[1:]
+	if cmd == "help" {
+		fmt.Print(usage)
+		return 0
+	}
+	// doctor loads the config itself: a broken config is a failed check it prints, not
+	// a dead command.
+	var cfg config.Config
+	var err error
+	if cmd != "doctor" {
+		cfg, err = config.Load()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "baton: %v\n", err)
+			return 1
+		}
+	}
+	if err := os.MkdirAll(run.RunsDir(), 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "baton: %v\n", err)
+		return 1
+	}
+	run.Prune()
+	switch cmd {
+	case "explore":
+		err = cmdExplore(cfg, rest)
+	case "write":
+		err = cmdWrite(cfg, rest)
+	case "show":
+		err = cmdShow(rest)
+	case "diff":
+		err = cmdDiff(rest)
+	case "apply":
+		err = cmdApply(rest)
+	case "clean":
+		err = cmdClean(rest)
+	case "list":
+		err = cmdList(rest)
+	case "workers":
+		err = cmdWorkers(cfg, rest)
+	case "doctor":
+		err = cmdDoctor(rest)
+	default:
+		fmt.Fprintf(os.Stderr, "baton: unknown command %q\n\n%s", cmd, usage)
+		return 2
+	}
+	var ue usageError
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, errHelp):
+		fmt.Print(usage)
+		return 0
+	case errors.Is(err, errChecksFailed):
+		return 1
+	case errors.As(err, &ue):
+		fmt.Fprintf(os.Stderr, "baton: %s\n\n%s", ue.msg, usage)
+		return 2
+	default:
+		fmt.Fprintf(os.Stderr, "baton: %v\n", err)
+		return 1
+	}
+}
+
+// usageError is a command-line usage problem: Main prints it with the usage text, exit 2.
+type usageError struct{ msg string }
+
+func (e usageError) Error() string { return e.msg }
+
+// errHelp is returned when -h/--help was passed: Main prints the usage text, exit 0.
+var errHelp = errors.New("help requested")
+
+// flags parses a command's flags; problems are usage errors.
+func flags(fs *flag.FlagSet, args []string) error {
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return errHelp
+		}
+		return usageError{err.Error()}
+	}
+	return nil
+}
+
+// parseID parses a command's flags and its single positional run ID. flag.Parse stops at
+// the first positional and baton takes the ID on either side of the flags, so the args
+// are split first; only commands whose flags are all boolean use this.
+func parseID(fs *flag.FlagSet, args []string) (string, error) {
+	var flagArgs, positional []string
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flagArgs = append(flagArgs, a)
+		} else {
+			positional = append(positional, a)
+		}
+	}
+	if err := flags(fs, flagArgs); err != nil {
+		return "", err
+	}
+	if len(positional) != 1 {
+		return "", usageError{fmt.Sprintf("%s needs one run ID", fs.Name())}
+	}
+	return positional[0], nil
+}
+
+// pickWorker returns the --to worker, or the first configured one.
+func pickWorker(cfg config.Config, to string) (config.Worker, error) {
+	if to == "" {
+		return cfg.Workers[0], nil
+	}
+	return findWorker(cfg, to)
+}
+
+func findWorker(cfg config.Config, name string) (config.Worker, error) {
+	for _, w := range cfg.Workers {
+		if w.Name == name {
+			return w, nil
+		}
+	}
+	return config.Worker{}, fmt.Errorf("unknown worker %q (see `baton workers`)", name)
+}
+
+// now is the time as float64 seconds, as vibe-task's time.time() recorded it.
+func now() float64 { return float64(time.Now().UnixNano()) / 1e9 }
+
+// reportPrint is how much of the report each mode prints before truncating.
+var reportPrint = map[string]int{"explore": 24000, "write": 8000}
+
+// printResult prints the run's result as JSON, then the report, as vibe-task's
+// print_result did. The fields print_result didn't print are cleared on a copy of the
+// record; omitempty leaves out everything else that is unset.
+func printResult(res *run.Record, report string) {
+	v := *res
+	v.Dir = ""
+	v.Base = ""
+	v.Title = ""
+	v.Linked = nil
+	v.Rounds = 0
+	v.Created = 0
+	v.Exit = 0
+	data, err := json.MarshalIndent(v, "", " ")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "baton: could not print the result: %v\n", err)
+	} else {
+		fmt.Println(string(data))
+	}
+	fmt.Printf("\n--- %s's report ---\n", res.Worker)
+	runes := []rune(report)
+	if limit := reportPrint[res.Mode]; len(runes) <= limit {
+		fmt.Println(report)
+	} else {
+		fmt.Println(string(runes[:limit]) + fmt.Sprintf("\n[...truncated; full report: %s]", res.Report))
+	}
+}

@@ -1,0 +1,274 @@
+// Package run keeps baton's run records: run ids, result.json files, listing, pruning
+// and the per-worker parallel slots. State is plain files under the state directory
+// ($XDG_STATE_HOME/baton, default ~/.local/state/baton).
+package run
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/nochinsky/baton/internal/adapter"
+	"github.com/nochinsky/baton/internal/config"
+)
+
+// Record is one run's result.json. The json keys are vibe-task's res dict keys, so
+// records written by older bats still load. Usage lives in the adapter package:
+// adapter cannot import run (run imports config, which imports adapter).
+type Record struct {
+	ID       string         `json:"id"`
+	Mode     string         `json:"mode"` // explore | write
+	Worker   string         `json:"worker"`
+	Status   string         `json:"status,omitempty"`
+	Seconds  int            `json:"seconds,omitempty"`
+	Exit     int            `json:"exit,omitempty"`
+	Dir      string         `json:"dir,omitempty"`  // explore
+	Repo     string         `json:"repo,omitempty"` // write
+	Branch   string         `json:"branch,omitempty"`
+	Worktree string         `json:"worktree,omitempty"`
+	Base     string         `json:"base,omitempty"`
+	Start    string         `json:"start,omitempty"`
+	Commit   string         `json:"commit,omitempty"`
+	Title    string         `json:"title,omitempty"`
+	Linked   []string       `json:"linked,omitempty"`
+	Files    []string       `json:"files,omitempty"`
+	Diffstat string         `json:"diffstat,omitempty"`
+	Usage    *adapter.Usage `json:"usage,omitempty"`
+	Error    string         `json:"error,omitempty"`
+	Report   string         `json:"report,omitempty"` // path of report.md
+	Rounds   int            `json:"rounds,omitempty"`
+	Created  float64        `json:"created,omitempty"` // unix seconds
+	Applied  float64        `json:"applied,omitempty"`
+	Cleaned  string         `json:"cleaned,omitempty"`
+}
+
+// RunsDir is the directory runs live in.
+func RunsDir() string { return filepath.Join(config.StateDir(), "runs") }
+
+// SlotsDir is the directory the parallel slot locks live in.
+func SlotsDir() string { return filepath.Join(config.StateDir(), "slots") }
+
+var slugRE = regexp.MustCompile(`[a-z0-9]+`)
+
+// slug makes the id's word stem from the task's first line, as vibe-task's slug did.
+func slug(text string) string {
+	words := slugRE.FindAllString(strings.ToLower(text), 6)
+	s := strings.Join(words, "-")
+	if len(s) > 40 {
+		s = s[:40]
+	}
+	if s == "" {
+		return "task"
+	}
+	return s
+}
+
+// FirstLine is the task's first non-blank line, stripped of leading '#' and spaces; it
+// is the run's title and the id's slug source.
+func FirstLine(task string) string {
+	for _, l := range strings.Split(task, "\n") {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		return strings.TrimSpace(strings.Trim(l, "# "))
+	}
+	return "task"
+}
+
+// NewID allocates a fresh run id, MMDD-HHMMSS-slug, claiming it by creating its directory
+// so parallel launches can't collide.
+func NewID(task string) (string, error) {
+	stem := time.Now().Format("0102-150405") + "-" + slug(FirstLine(task))
+	if err := os.MkdirAll(RunsDir(), 0o755); err != nil {
+		return "", err
+	}
+	for n := 1; n < 100; n++ {
+		id := stem
+		if n > 1 {
+			id = fmt.Sprintf("%s-%d", stem, n)
+		}
+		err := os.Mkdir(filepath.Join(RunsDir(), id), 0o755)
+		if err == nil {
+			return id, nil
+		}
+		if !os.IsExist(err) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("could not allocate a run id")
+}
+
+var idRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,80}$`)
+
+// ClaimID claims the requested id, or allocates a fresh one when none was requested.
+func ClaimID(requested, task string) (string, error) {
+	if requested == "" {
+		return NewID(task)
+	}
+	if !idRE.MatchString(requested) {
+		return "", fmt.Errorf("--id may only contain letters, digits, '.', '_' and '-'")
+	}
+	dir := filepath.Join(RunsDir(), requested)
+	if _, err := os.Stat(dir); err == nil {
+		return "", fmt.Errorf("run %s already exists", requested)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	return requested, nil
+}
+
+// Load reads a run's result.json.
+func Load(id string) (*Record, error) {
+	data, err := os.ReadFile(filepath.Join(RunsDir(), id, "result.json"))
+	if err != nil {
+		return nil, fmt.Errorf("no run %q (see `baton list`)", id)
+	}
+	var r Record
+	if err := json.Unmarshal(data, &r); err != nil {
+		return nil, fmt.Errorf("run %q: bad result.json: %v", id, err)
+	}
+	return &r, nil
+}
+
+// Save writes a run's result.json atomically (tmp file + rename).
+func Save(r *Record) error {
+	dir := filepath.Join(RunsDir(), r.ID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(r, "", " ")
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir, "result.json.tmp")
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(dir, "result.json"))
+}
+
+// List returns the runs' records, sorted by run id (oldest first), skipping unreadable
+// ones.
+func List() []*Record {
+	entries, err := os.ReadDir(RunsDir())
+	if err != nil {
+		return nil
+	}
+	var out []*Record
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(RunsDir(), e.Name(), "result.json"))
+		if err != nil {
+			continue
+		}
+		var r Record
+		if json.Unmarshal(data, &r) != nil {
+			continue
+		}
+		out = append(out, &r)
+	}
+	return out
+}
+
+// Prune forgets finished runs after 14 days and interrupted ones (no result.json) after
+// a day; a write run whose worktree still exists is never forgotten.
+func Prune() {
+	entries, err := os.ReadDir(RunsDir())
+	if err != nil {
+		return
+	}
+	cutoff := float64(time.Now().Unix()) - 14*86400
+	dayAgo := time.Now().Add(-24 * time.Hour)
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(RunsDir(), e.Name())
+		data, err := os.ReadFile(filepath.Join(dir, "result.json"))
+		if err != nil {
+			// No result.json: interrupted before it saved anything; forget it after a day.
+			if info, ierr := e.Info(); ierr == nil && info.ModTime().Before(dayAgo) {
+				os.RemoveAll(dir)
+			}
+			continue
+		}
+		var r Record
+		if json.Unmarshal(data, &r) != nil {
+			continue
+		}
+		if r.Mode == "" {
+			continue
+		}
+		if r.Created >= cutoff {
+			continue
+		}
+		if r.Mode == "write" {
+			if r.Worktree == "" {
+				continue
+			}
+			if _, err := os.Stat(r.Worktree); err == nil {
+				continue // the worktree still exists
+			}
+		}
+		os.RemoveAll(dir)
+	}
+}
+
+const (
+	slotPoll = 5 * time.Second
+	slotWait = 30 * time.Minute
+)
+
+// Slot is one held parallel slot; Release lets go of it.
+type Slot struct{ f *os.File }
+
+// Release releases the slot's lock.
+func (s *Slot) Release() { s.f.Close() }
+
+// trySlot makes one attempt at holding one of the worker's parallel slots; it returns
+// nil, nil when every slot is busy.
+func trySlot(worker string, parallel int) (*Slot, error) {
+	dir := filepath.Join(SlotsDir(), worker)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	for i := 0; i < parallel; i++ {
+		f, err := os.OpenFile(filepath.Join(dir, strconv.Itoa(i)), os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return nil, err
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+			return &Slot{f: f}, nil
+		}
+		f.Close()
+	}
+	return nil, nil
+}
+
+// Acquire holds one of the worker's parallel slots, polling every 5s and giving up after
+// 30 minutes.
+func Acquire(worker string, parallel int) (*Slot, error) {
+	deadline := time.Now().Add(slotWait)
+	for {
+		s, err := trySlot(worker, parallel)
+		if err != nil {
+			return nil, err
+		}
+		if s != nil {
+			return s, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("%d %s workers busy for %ds; try later", parallel, worker, int(slotWait/time.Second))
+		}
+		time.Sleep(slotPoll)
+	}
+}

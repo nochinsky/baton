@@ -1,0 +1,161 @@
+package cli
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/nochinsky/baton/internal/config"
+	"github.com/nochinsky/baton/internal/run"
+	"github.com/nochinsky/baton/internal/worktree"
+)
+
+// cmdShow prints a run's result, report and diffstat.
+func cmdShow(args []string) error {
+	fs := flag.NewFlagSet("baton show", flag.ContinueOnError)
+	id, err := parseID(fs, args)
+	if err != nil {
+		return err
+	}
+	res, err := run.Load(id)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(filepath.Join(run.RunsDir(), res.ID, "report.md"))
+	if err != nil {
+		return fmt.Errorf("run %s has no report yet", res.ID)
+	}
+	printResult(res, strings.TrimSpace(string(data)))
+	return nil
+}
+
+// cmdDiff prints a write run's full diff.
+func cmdDiff(args []string) error {
+	fs := flag.NewFlagSet("baton diff", flag.ContinueOnError)
+	id, err := parseID(fs, args)
+	if err != nil {
+		return err
+	}
+	res, err := run.Load(id)
+	if err != nil {
+		return err
+	}
+	if res.Mode != "write" {
+		return fmt.Errorf("only write runs have a diff")
+	}
+	out, err := worktree.Diff(res)
+	if err != nil {
+		return err
+	}
+	_, err = os.Stdout.Write(out)
+	return err
+}
+
+// cmdApply applies a write run's diff to the main working copy, unstaged.
+func cmdApply(args []string) error {
+	fs := flag.NewFlagSet("baton apply", flag.ContinueOnError)
+	keep := fs.Bool("keep", false, "keep the worktree and branch")
+	id, err := parseID(fs, args)
+	if err != nil {
+		return err
+	}
+	res, err := run.Load(id)
+	if err != nil {
+		return err
+	}
+	if res.Mode != "write" || res.Applied != 0 || res.Cleaned != "" {
+		return fmt.Errorf("only an unapplied write run with its worktree can be applied")
+	}
+	if err := worktree.Apply(res); err != nil {
+		return err
+	}
+	res.Applied = now()
+	if !*keep {
+		worktree.Clean(res, false)
+	}
+	if err := run.Save(res); err != nil {
+		return err
+	}
+	fmt.Printf("Applied %s from %s to %s (not staged, not committed):\n", res.Diffstat, res.ID, res.Repo)
+	for _, f := range res.Files {
+		fmt.Printf("  %s\n", f)
+	}
+	return nil
+}
+
+// cmdClean removes a write run's worktree (and the branch).
+func cmdClean(args []string) error {
+	fs := flag.NewFlagSet("baton clean", flag.ContinueOnError)
+	keepBranch := fs.Bool("keep-branch", false, "keep the branch")
+	id, err := parseID(fs, args)
+	if err != nil {
+		return err
+	}
+	res, err := run.Load(id)
+	if err != nil {
+		return err
+	}
+	if res.Mode != "write" {
+		return fmt.Errorf("only write runs have a worktree")
+	}
+	worktree.Clean(res, *keepBranch)
+	if err := run.Save(res); err != nil {
+		return err
+	}
+	fmt.Printf("Removed %s of %s.\n", res.Cleaned, res.ID)
+	return nil
+}
+
+// cmdList prints the recent runs.
+func cmdList(args []string) error {
+	if len(args) > 0 {
+		return usageError{"list takes no arguments"}
+	}
+	var rows []string
+	for _, res := range run.List() {
+		state := ""
+		switch {
+		case res.Applied != 0:
+			state = "applied"
+		case res.Cleaned != "":
+			state = "cleaned"
+		case res.Mode == "write":
+			state = "open"
+		}
+		status := res.Status
+		if status == "" {
+			status = "?"
+		}
+		where := res.Repo
+		if where == "" {
+			where = res.Dir
+		}
+		rows = append(rows, fmt.Sprintf("%-48s %-8s %-24s %-8s %s", res.ID, res.Mode, status, state, where))
+	}
+	if len(rows) > 30 {
+		rows = rows[len(rows)-30:]
+	}
+	if len(rows) == 0 {
+		fmt.Println("no runs")
+	} else {
+		fmt.Println(strings.Join(rows, "\n"))
+	}
+	return nil
+}
+
+// cmdWorkers prints one line per configured worker.
+func cmdWorkers(cfg config.Config, args []string) error {
+	if len(args) > 0 {
+		return usageError{"workers takes no arguments"}
+	}
+	for _, w := range cfg.Workers {
+		model := w.Model
+		if model == "" {
+			model = "-"
+		}
+		fmt.Printf("%-16s %-8s %-24s %-8s %d\n", w.Name, w.CLI, model, w.Tier, w.Parallel)
+	}
+	return nil
+}

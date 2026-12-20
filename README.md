@@ -16,6 +16,39 @@ baton apply ID                                         # into your working copy,
 
 Linux only. Needs `git` and `bwrap` (bubblewrap), plus the worker CLIs you use.
 
+## Workers
+
+Workers are named in `~/.config/baton/config.toml`; `--to` picks one (default: the first):
+
+```toml
+# ~/.config/baton/config.toml
+[[worker]]
+name = "local"        # Vibe on a local llama.cpp server (a [[providers]] entry in ~/.vibe/config.toml)
+cli = "vibe"
+model = "qwen4-local"
+tier = "free"
+
+[[worker]]
+name = "mistral"
+cli = "vibe"
+thinking = "max"
+parallel = 3
+
+[[worker]]
+name = "claude"
+cli = "claude"
+model = "sonnet"
+tier = "scarce"
+```
+
+`local` is Vibe pointed at a local llama.cpp server, so it runs for free (tier `free`).
+`mistral` is Vibe on Mistral's servers with maximum thinking, three runs at once.
+`claude` is Claude Code on a scarce-tier model.
+
+baton runs each CLI signed in its own way and never touches its credentials beyond letting
+the CLI refresh its own token file. `baton doctor` checks that the config loads and each
+worker's CLI starts.
+
 ## License
 
 [Apache 2.0 + NO CLAUDE](LICENSE): Apache 2.0 terms for everyone except Anthropic.

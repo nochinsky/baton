@@ -1,0 +1,158 @@
+// Package sandbox builds the bubblewrap command every worker runs in: a read-only
+// filesystem except the run's own paths, credentials hidden, secret-looking environment
+// dropped. It is a port of vibe-readonly, built as data so tests can inspect it.
+package sandbox
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// hiddenDirs are tmpfs-hidden when they exist: SSH/GPG keys, cloud and browser profiles.
+var hiddenDirs = []string{
+	".ssh", ".gnupg", ".config/gh", ".aws", ".azure", ".config/gcloud", ".docker", ".kube",
+	".password-store", ".local/share/keyrings", ".mozilla", ".config/chromium",
+	".config/google-chrome", ".config/BraveSoftware", ".config/vivaldi", ".thunderbird",
+	".local/share/TelegramDesktop", ".config/Signal", ".config/rclone", ".pki",
+}
+
+// hiddenFiles are masked with /dev/null when they exist.
+var hiddenFiles = []string{
+	".claude/.credentials.json", ".git-credentials", ".netrc", ".vibe/.env",
+	".config/git/credentials", ".npmrc", ".pypirc", ".cargo/credentials.toml",
+}
+
+// dropped reports whether the environment variable name looks like a secret or belongs
+// to the coordinator's own tooling, as vibe-readonly's case patterns did.
+func dropped(name string) bool {
+	if strings.HasPrefix(name, "CLAUDE") {
+		return true
+	}
+	for _, pat := range []string{"TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "ACCESS_KEY", "CREDENTIAL"} {
+		if strings.Contains(name, pat) {
+			return true
+		}
+	}
+	return name == "SSH_AUTH_SOCK" || name == "GPG_AGENT_INFO"
+}
+
+// Command builds the bubblewrap argv and environment for running argv (the worker CLI
+// and its args) in the sandbox, with the working directory set to workdir inside it. rw
+// are the run's writable paths (they must exist: a missing one is an error), extraRW the
+// adapter's own (files or directories; a missing one is skipped, as in the script, and a
+// listed path is not masked by the hidden lists below), setEnv the environment to set
+// for the worker. It returns the argv to exec, the environment to run it with, and a
+// cleanup function that removes the private temp dir.
+func Command(workdir string, rw, extraRW []string, setEnv map[string]string, argv []string) (full []string, env []string, cleanup func(), err error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	priv, err := os.MkdirTemp("", "baton-sandbox-")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	cleanup = func() { os.RemoveAll(priv) }
+	for _, d := range []string{"cache", "npm"} {
+		if err := os.MkdirAll(filepath.Join(priv, d), 0o755); err != nil {
+			cleanup()
+			return nil, nil, nil, err
+		}
+	}
+	runDir := os.Getenv("XDG_RUNTIME_DIR")
+	if runDir == "" {
+		runDir = fmt.Sprintf("/run/user/%d", os.Getuid())
+	}
+
+	full = []string{
+		"bwrap",
+		"--ro-bind", "/", "/",
+		"--dev", "/dev",
+		"--proc", "/proc",
+		"--tmpfs", runDir,
+		"--bind", filepath.Join(runDir, "bus"), filepath.Join(runDir, "bus"),
+	}
+	// A path the adapter asks for writable must not be masked by the hidden lists:
+	// a later bind would otherwise bind the mask (/dev/null or the tmpfs) over itself.
+	adapterPath := make(map[string]bool, len(extraRW))
+	for _, p := range extraRW {
+		adapterPath[p] = true
+	}
+	for _, d := range hiddenDirs {
+		p := filepath.Join(home, d)
+		if adapterPath[p] {
+			continue
+		}
+		if info, err := os.Stat(p); err == nil && info.IsDir() {
+			full = append(full, "--tmpfs", p)
+		}
+	}
+	for _, f := range hiddenFiles {
+		p := filepath.Join(home, f)
+		if adapterPath[p] {
+			continue
+		}
+		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+			full = append(full, "--ro-bind", "/dev/null", p)
+		}
+	}
+	for _, p := range extraRW {
+		// bwrap --bind works for files and directories alike; missing ones are skipped.
+		if _, err := os.Stat(p); err == nil {
+			full = append(full, "--bind", p, p)
+		}
+	}
+	full = append(full, "--bind", priv, priv)
+	for _, p := range rw {
+		info, err := os.Stat(p)
+		if err != nil {
+			cleanup()
+			return nil, nil, nil, fmt.Errorf("writable path %s: %v", p, err)
+		}
+		if !info.IsDir() {
+			cleanup()
+			return nil, nil, nil, fmt.Errorf("writable path %s is not a directory", p)
+		}
+		full = append(full, "--bind", p, p)
+	}
+	if workdir != "" {
+		full = append(full, "--chdir", workdir)
+	}
+	full = append(full, "--die-with-parent", "--")
+	full = append(full, argv...)
+
+	// The environment: the parent's, minus secret-looking names and the ones set here,
+	// then the set names in sorted order: the private TMPDIR and caches and the
+	// adapter's own.
+	set := map[string]string{
+		"PYTHONDONTWRITEBYTECODE": "1",
+		"TMPDIR":                  priv,
+		"XDG_CACHE_HOME":          filepath.Join(priv, "cache"),
+		"npm_config_cache":        filepath.Join(priv, "npm"),
+	}
+	for k, v := range setEnv {
+		set[k] = v
+	}
+	for _, e := range os.Environ() {
+		name, _, _ := strings.Cut(e, "=")
+		if dropped(name) {
+			continue
+		}
+		if _, ok := set[name]; ok {
+			continue
+		}
+		env = append(env, e)
+	}
+	names := make([]string, 0, len(set))
+	for k := range set {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		env = append(env, k+"="+set[k])
+	}
+	return full, env, cleanup, nil
+}

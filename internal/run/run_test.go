@@ -1,0 +1,160 @@
+package run
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestNewID(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	id, err := NewID("# My Task Title\nsome text\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`^\d{4}-\d{6}-my-task-title$`).MatchString(id) {
+		t.Errorf("id %q", id)
+	}
+	if info, err := os.Stat(filepath.Join(RunsDir(), id)); err != nil || !info.IsDir() {
+		t.Errorf("run dir not claimed: %v", err)
+	}
+	id2, err := NewID("# My Task Title\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id2 == id {
+		t.Errorf("ids collide: %q", id)
+	}
+	// no words in the first line → "task"
+	id3, err := NewID("!!!\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(id3, "-task") {
+		t.Errorf("id3 %q", id3)
+	}
+}
+
+func TestClaimID(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	id, err := ClaimID("my-run.1_x", "task")
+	if err != nil || id != "my-run.1_x" {
+		t.Fatalf("claim: %q %v", id, err)
+	}
+	if _, err := ClaimID("my-run.1_x", "task"); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Errorf("re-claim: %v", err)
+	}
+	for _, bad := range []string{"a/b", "a b", strings.Repeat("a", 81)} {
+		if _, err := ClaimID(bad, "task"); err == nil {
+			t.Errorf("claim %q: expected error", bad)
+		}
+	}
+	if id, err := ClaimID("", "# Hi\n"); err != nil || id == "" {
+		t.Errorf("fresh: %q %v", id, err)
+	}
+}
+
+func TestSaveLoadList(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	if err := Save(&Record{ID: "b-run", Mode: "explore", Status: "done", Created: 123.5, Rounds: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(&Record{ID: "a-run", Mode: "write", Created: 100.0}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load("b-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "done" || got.Rounds != 1 || got.Created != 123.5 {
+		t.Errorf("loaded: %+v", got)
+	}
+	if _, err := Load("nope"); err == nil {
+		t.Error("load of a missing run should fail")
+	}
+	if _, err := os.Stat(filepath.Join(RunsDir(), "b-run", "result.json.tmp")); !os.IsNotExist(err) {
+		t.Errorf("tmp file left behind: %v", err)
+	}
+	list := List()
+	if len(list) != 2 || list[0].ID != "a-run" || list[1].ID != "b-run" {
+		t.Errorf("list: %v", list)
+	}
+}
+
+func TestPrune(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	old := time.Now().Add(-15 * 24 * time.Hour)
+	oldSecs := float64(old.Unix())
+	// an interrupted run: no result.json, dir mtime over a day old → pruned
+	interrupted := filepath.Join(RunsDir(), "interrupted")
+	if err := os.MkdirAll(interrupted, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(interrupted, old, old); err != nil {
+		t.Fatal(err)
+	}
+	// an old finished explore run → pruned; a recent one → kept
+	if err := Save(&Record{ID: "old", Mode: "explore", Created: oldSecs}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(&Record{ID: "new", Mode: "explore", Created: float64(time.Now().Unix())}); err != nil {
+		t.Fatal(err)
+	}
+	// an old write run whose worktree still exists → kept; one whose worktree is gone → pruned
+	wt := filepath.Join(state, "wt")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(&Record{ID: "oldwrite", Mode: "write", Created: oldSecs, Worktree: wt}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(&Record{ID: "oldgone", Mode: "write", Created: oldSecs, Worktree: filepath.Join(state, "gone")}); err != nil {
+		t.Fatal(err)
+	}
+	Prune()
+	for _, id := range []string{"interrupted", "old", "oldgone"} {
+		if _, err := os.Stat(filepath.Join(RunsDir(), id)); !os.IsNotExist(err) {
+			t.Errorf("%s should be pruned", id)
+		}
+	}
+	for _, id := range []string{"new", "oldwrite"} {
+		if _, err := os.Stat(filepath.Join(RunsDir(), id)); err != nil {
+			t.Errorf("%s should be kept: %v", id, err)
+		}
+	}
+}
+
+func TestSlotLimit(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	s1, err := Acquire("mistral", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := trySlot("mistral", 1); err != nil || s != nil {
+		t.Errorf("second attempt while held: slot %v, err %v", s, err)
+	}
+	s1.Release()
+	s2, err := trySlot("mistral", 1)
+	if err != nil || s2 == nil {
+		t.Fatalf("after release: slot %v, err %v", s2, err)
+	}
+	s2.Release()
+	// parallel=2: two holders fit, a third does not
+	a, err := Acquire("w", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Acquire("w", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := trySlot("w", 2); err != nil || s != nil {
+		t.Errorf("third of two: %v %v", s, err)
+	}
+	a.Release()
+	b.Release()
+}
