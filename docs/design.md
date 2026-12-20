@@ -131,18 +131,27 @@ linked in; build leftovers (`__pycache__`, `*.pyc`, tool caches) are never commi
    cross-review. Worker `args` (e.g. a Codex profile). (Google no longer lets Gemini CLI sign
    in with a personal Google account; it points to Antigravity. Gemini CLI with an API key can
    come later.) `baton setup` finds the installed agents and writes the config.
-5. **Every agent as the lead** (done). Plain `baton` (or `baton lead [--as WORKER]`) replaces
-   itself with the lead's CLI, interactive and not sandboxed, with the guide loaded the CLI's
-   own way (see the open question below); `baton guide` prints it for a session started by
-   hand. Verified with Claude Code, Codex, Vibe and opencode; Antigravity's initial prompt
-   still needs a check in a real terminal. Next: retire the Claude-only mistral-delegate skill
-   and vibe-task in favour of the guide; `setup` that proves each worker with a tiny real run
-   (`doctor --probe`); `baton challenge PLAN.md` (a worker of another vendor pressure-tests a
-   plan); `baton watch` (live view of running workers in a second terminal).
-6. **Routing.** `--to auto` takes the first worker by tier (free, then cheap, then scarce)
-   that has a free slot and isn't cooling down. A run that fails for quota or a rate limit
-   puts its worker in a cooldown, and the task moves to the next one. `baton usage` sums
-   tokens and cost per worker per day.
+5. **Every agent as the lead** (done). Plain `baton` (or `baton --as WORKER`) replaces itself
+   with the lead's CLI, interactive and not sandboxed, with the guide loaded the CLI's own way
+   (see the open question below); `baton guide` prints it for a session started by hand, and
+   `baton guide setup` is how the lead sets baton up (finding agents, asking what the user
+   pays for, proving every worker, local-model recipes, two example setups). Verified with
+   Claude Code, Codex, Vibe and opencode; Antigravity's initial prompt still needs a check in
+   a real terminal. Also: `baton doctor --probe` (a tiny real task on every worker),
+   `baton challenge --task PLAN.md` (another vendor's model pressure-tests a plan), and
+   `baton watch` (a live view of running workers, for a second terminal).
+6. **Routing.** Shaped by a `baton challenge` of the first plan:
+   - 6a: each adapter recognises a spent account (`quota`) or a rate limit (`rate`) from its
+     failure text only, using the messages found in each installed CLI; the worker then
+     cools down (until the reset time the CLI gives, else 30 min for quota, 2 min for rate).
+     `baton workers` and `doctor` show cooldowns; an explicit `--to` on a cooling worker
+     warns and runs anyway. `baton usage` sums tokens, cost and runs per worker per day.
+   - 6b: `--to auto` picks by tier, and a tier is a ceiling, not a preference that spills:
+     it waits for a slot in the best tier that has a worker not cooling down, and only moves
+     to the next tier when every worker in the better ones is cooling. The slot is held from
+     the pick to the run (no check-then-acquire race). A read-only run that fails for quota
+     is moved once to the next pick; a write run is not (its worktree and partial edits stay
+     with the worker that made them). The lead still chooses workers itself by default.
 7. **`baton mcp`.** The commands above as MCP tools.
 
 ## Open questions
