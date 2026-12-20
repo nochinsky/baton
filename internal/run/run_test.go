@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nochinsky/baton/internal/config"
 	"github.com/nochinsky/baton/internal/types"
 )
 
@@ -470,11 +471,11 @@ func TestSlotLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s, err := trySlot("mistral", 1); err != nil || s != nil {
+	if s, err := TrySlot("mistral", 1); err != nil || s != nil {
 		t.Errorf("second attempt while held: slot %v, err %v", s, err)
 	}
 	s1.Release()
-	s2, err := trySlot("mistral", 1)
+	s2, err := TrySlot("mistral", 1)
 	if err != nil || s2 == nil {
 		t.Fatalf("after release: slot %v, err %v", s2, err)
 	}
@@ -488,9 +489,74 @@ func TestSlotLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s, err := trySlot("w", 2); err != nil || s != nil {
+	if s, err := TrySlot("w", 2); err != nil || s != nil {
 		t.Errorf("third of two: %v %v", s, err)
 	}
 	a.Release()
 	b.Release()
+}
+
+// TestAcquireAny is milestone 6b: AcquireAny polls the workers in order and returns the
+// index of the one whose slot it took; when every worker stays busy until slotWait it
+// fails, naming them all.
+func TestAcquireAny(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	workers := []config.Worker{
+		{Name: "a", Parallel: 1},
+		{Name: "b", Parallel: 1},
+	}
+	// both free: the first in order wins
+	i, s, err := AcquireAny(workers)
+	if err != nil || i != 0 || s == nil {
+		t.Fatalf("both free: i %d, slot %v, err %v", i, s, err)
+	}
+	s.Release()
+	// the first busy: the second is taken
+	held, err := TrySlot("a", 1)
+	if err != nil || held == nil {
+		t.Fatalf("hold a: %v %v", held, err)
+	}
+	i, s, err = AcquireAny(workers)
+	if err != nil || i != 1 || s == nil {
+		t.Fatalf("a busy: i %d, slot %v, err %v", i, s, err)
+	}
+	s.Release()
+	// both busy until slotWait: the error names every worker
+	heldB, err := TrySlot("b", 1)
+	if err != nil || heldB == nil {
+		t.Fatalf("hold b: %v %v", heldB, err)
+	}
+	oldPoll, oldWait := slotPoll, slotWait
+	slotPoll, slotWait = time.Millisecond, 20*time.Millisecond
+	i, s, err = AcquireAny(workers)
+	slotPoll, slotWait = oldPoll, oldWait
+	if err == nil || i != -1 || s != nil {
+		t.Fatalf("both busy: i %d, slot %v, err %v", i, s, err)
+	}
+	if !strings.Contains(err.Error(), "every a, b worker is busy; try later") {
+		t.Errorf("error %q does not name the workers", err)
+	}
+	held.Release()
+	heldB.Release()
+	// a worker that comes free while waiting is taken
+	heldA2, err := TrySlot("a", 1)
+	if err != nil || heldA2 == nil {
+		t.Fatalf("hold a again: %v %v", heldA2, err)
+	}
+	heldB2, err := TrySlot("b", 1)
+	if err != nil || heldB2 == nil {
+		t.Fatalf("hold b again: %v %v", heldB2, err)
+	}
+	defer heldB2.Release()
+	slotPoll, slotWait = time.Millisecond, 5*time.Second
+	defer func() { slotPoll, slotWait = oldPoll, oldWait }()
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		heldA2.Release()
+	}()
+	i, s, err = AcquireAny(workers)
+	if err != nil || i != 0 || s == nil {
+		t.Fatalf("a freed while waiting: i %d, slot %v, err %v", i, s, err)
+	}
+	s.Release()
 }

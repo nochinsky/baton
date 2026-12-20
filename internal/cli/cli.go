@@ -256,19 +256,24 @@ func parseID(fs *flag.FlagSet, args []string) (string, error) {
 	return positional[0], nil
 }
 
-// pickWorker returns the --to worker, or the first configured one. An explicit --to
-// on a cooling worker still runs (explicit means explicit), with a note on stderr
-// first.
-func pickWorker(cfg config.Config, to string) (config.Worker, error) {
+// pickWorker returns the --to worker, or the first configured one. --to auto routes by
+// tier (routeAuto) and holds the picked worker's slot, which the caller releases when
+// the run returns; dir is the write run's repo or the read-only run's workdir, which
+// routeAuto checks opt-outs against. An explicit --to on a cooling worker still
+// runs (explicit means explicit), with a note on stderr first.
+func pickWorker(cfg config.Config, to, dir string) (config.Worker, *run.Slot, error) {
+	if to == "auto" {
+		return routeAuto(cfg, dir, nil)
+	}
 	if to == "" {
-		return cfg.Workers[0], nil
+		return cfg.Workers[0], nil, nil
 	}
 	w, err := findWorker(cfg, to)
 	if err != nil {
-		return config.Worker{}, err
+		return config.Worker{}, nil, err
 	}
 	warnCooling(w.Name)
-	return w, nil
+	return w, nil, nil
 }
 
 func findWorker(cfg config.Config, name string) (config.Worker, error) {

@@ -60,8 +60,10 @@ func parseVerdict(report string) types.Verdict {
 // pickReviewer chooses the review's worker. --by wins (naming the author's own worker is
 // allowed but warned about on stderr); otherwise the first configured worker, in config
 // order, whose cli differs from the author's worker's cli — a different vendor sees
-// different things — then the first whose name differs from the author's. authorCLI is
-// "" when the author's worker is no longer configured, which skips the cli comparison.
+// different things — then the first whose name differs from the author's. Cooling
+// workers are skipped; when every candidate is cooling down, the first candidate is
+// taken with the cooling warning rather than failing the review. authorCLI is "" when
+// the author's worker is no longer configured, which skips the cli comparison.
 func pickReviewer(cfg config.Config, authorName, authorCLI, by string) (config.Worker, error) {
 	if by != "" {
 		w, err := findWorker(cfg, by)
@@ -74,19 +76,30 @@ func pickReviewer(cfg config.Config, authorName, authorCLI, by string) (config.W
 		warnCooling(w.Name)
 		return w, nil
 	}
+	// The candidates in preference order: a different cli first, then any other worker.
+	var cands []config.Worker
 	if authorCLI != "" {
 		for _, w := range cfg.Workers {
 			if w.CLI != authorCLI {
-				return w, nil
+				cands = append(cands, w)
 			}
 		}
 	}
 	for _, w := range cfg.Workers {
-		if w.Name != authorName {
+		if w.Name != authorName && (authorCLI == "" || w.CLI == authorCLI) {
+			cands = append(cands, w)
+		}
+	}
+	if len(cands) == 0 {
+		return config.Worker{}, fmt.Errorf("review needs a second worker")
+	}
+	for _, w := range cands {
+		if _, _, ok := run.Cooldown(w.Name); !ok {
 			return w, nil
 		}
 	}
-	return config.Worker{}, fmt.Errorf("review needs a second worker")
+	warnCooling(cands[0].Name)
+	return cands[0], nil
 }
 
 // checkReviewer fails up front when --review has no possible reviewer (one worker

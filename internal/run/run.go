@@ -394,10 +394,21 @@ func deleteBranch(repo, branch string) {
 	cmd.Run() // ignore the error: the branch may be gone already
 }
 
-const (
+// slotPoll and slotWait are how often the slot acquires poll and how long they wait
+// before giving up. They are variables so tests can shorten them (this package's tests
+// set them directly, other packages' tests use SetSlotTiming).
+var (
 	slotPoll = 5 * time.Second
 	slotWait = 30 * time.Minute
 )
+
+// SetSlotTiming overrides slotPoll and slotWait and returns a function that restores
+// them. It is for tests in other packages; production code never calls it.
+func SetSlotTiming(poll, wait time.Duration) (restore func()) {
+	oldPoll, oldWait := slotPoll, slotWait
+	slotPoll, slotWait = poll, wait
+	return func() { slotPoll, slotWait = oldPoll, oldWait }
+}
 
 // Lock is a held per-run lock; Release lets go of it.
 type Lock struct{ f *os.File }
@@ -435,12 +446,18 @@ func LockRun(id string) (*Lock, error) {
 // Slot is one held parallel slot; Release lets go of it.
 type Slot struct{ f *os.File }
 
-// Release releases the slot's lock.
-func (s *Slot) Release() { s.f.Close() }
+// Release releases the slot's lock. It is safe to call more than once: a command that
+// picked a slot releases it when the run returns and again on its way out.
+func (s *Slot) Release() {
+	if s.f != nil {
+		s.f.Close()
+		s.f = nil
+	}
+}
 
-// trySlot makes one attempt at holding one of the worker's parallel slots; it returns
+// TrySlot makes one attempt at holding one of the worker's parallel slots; it returns
 // nil, nil when every slot is busy.
-func trySlot(worker string, parallel int) (*Slot, error) {
+func TrySlot(worker string, parallel int) (*Slot, error) {
 	slotsDir, err := SlotsDir()
 	if err != nil {
 		return nil, err
@@ -462,12 +479,12 @@ func trySlot(worker string, parallel int) (*Slot, error) {
 	return nil, nil
 }
 
-// Acquire holds one of the worker's parallel slots, polling every 5s and giving up after
-// 30 minutes.
+// Acquire holds one of the worker's parallel slots, polling every slotPoll and giving
+// up after slotWait.
 func Acquire(worker string, parallel int) (*Slot, error) {
 	deadline := time.Now().Add(slotWait)
 	for {
-		s, err := trySlot(worker, parallel)
+		s, err := TrySlot(worker, parallel)
 		if err != nil {
 			return nil, err
 		}
@@ -476,6 +493,33 @@ func Acquire(worker string, parallel int) (*Slot, error) {
 		}
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf("%d %s workers busy for %ds; try later", parallel, worker, int(slotWait/time.Second))
+		}
+		time.Sleep(slotPoll)
+	}
+}
+
+// AcquireAny holds one parallel slot among the workers, polling them in order every
+// slotPoll and giving up after slotWait. It returns the index of the worker whose slot
+// was taken and the slot itself; when no worker comes free in time the error names
+// every worker it waited on.
+func AcquireAny(workers []config.Worker) (int, *Slot, error) {
+	deadline := time.Now().Add(slotWait)
+	for {
+		for i, w := range workers {
+			s, err := TrySlot(w.Name, w.Parallel)
+			if err != nil {
+				return -1, nil, err
+			}
+			if s != nil {
+				return i, s, nil
+			}
+		}
+		if time.Now().After(deadline) {
+			names := make([]string, len(workers))
+			for i, w := range workers {
+				names[i] = w.Name
+			}
+			return -1, nil, fmt.Errorf("every %s worker is busy; try later", strings.Join(names, ", "))
 		}
 		time.Sleep(slotPoll)
 	}

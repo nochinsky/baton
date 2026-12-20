@@ -140,7 +140,7 @@ linked in; build leftovers (`__pycache__`, `*.pyc`, tool caches) are never commi
    a real terminal. Also: `baton doctor --probe` (a tiny real task on every worker),
    `baton challenge --task PLAN.md` (another vendor's model pressure-tests a plan), and
    `baton watch` (a live view of running workers, for a second terminal).
-6. **Routing.** Shaped by a `baton challenge` of the first plan:
+6. **Routing** (done). Shaped by a `baton challenge` of the first plan:
    - 6a: each adapter recognises a spent account (`quota`) or a rate limit (`rate`) from its
      failure text only, using the messages found in each installed CLI; the worker then
      cools down (until the reset time the CLI gives, else 30 min for quota, 2 min for rate).
@@ -151,7 +151,8 @@ linked in; build leftovers (`__pycache__`, `*.pyc`, tool caches) are never commi
      to the next tier when every worker in the better ones is cooling. The slot is held from
      the pick to the run (no check-then-acquire race). A read-only run that fails for quota
      is moved once to the next pick; a write run is not (its worktree and partial edits stay
-     with the worker that made them). The lead still chooses workers itself by default.
+     with the worker that made them). `challenge --to auto` never picks the lead's own
+     worker. The lead still chooses workers itself by default.
 7. **`baton mcp`.** The commands above as MCP tools.
 
 ## Open questions

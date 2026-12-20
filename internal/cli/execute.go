@@ -93,7 +93,8 @@ type runRequest struct {
 	rw      []string   // writable paths besides the export dir
 	mode    types.Mode // explore, write or review
 	budget  budget
-	addDirs []string // explore: extra readable directories
+	addDirs []string  // explore: extra readable directories
+	slot    *run.Slot // held from the pick (--to auto); nil: attempt acquires its own
 }
 
 // retryWait is how long runWorker waits before retrying a transient failure; tests
@@ -207,13 +208,19 @@ func runWorker(req runRequest) (string, error) {
 			return result, err
 		}
 		defer errFile.Close()
-		slot, err := run.Acquire(req.worker.Name, req.worker.Parallel)
-		if err != nil {
-			return result, err
+		if req.slot == nil {
+			// No slot held from the pick: acquire one for this attempt and release it on
+			// every return below, early ones included: a held slot would make the
+			// worker's next run in this process wait out the slot timeout.
+			slot, err := run.Acquire(req.worker.Name, req.worker.Parallel)
+			if err != nil {
+				return result, err
+			}
+			defer slot.Release()
 		}
-		// The slot is released on every return below, early ones included: a held slot
-		// would make the worker's next run in this process wait out the slot timeout.
-		defer slot.Release()
+		// A slot held from the pick (req.slot) is used as it is and not released here:
+		// the retry reuses it, and the command that picked releases it when runWorker
+		// returns.
 		// Baton enforces the time limit itself: at limit + grace it SIGTERMs the
 		// worker, and Go SIGKILLs it if it is still alive WaitDelay later. The
 		// clock starts when the worker starts, not when it queued for a slot.
@@ -317,13 +324,19 @@ func runWorker(req runRequest) (string, error) {
 	req.res.Error = final.outcome.Error
 	req.res.Spent = final.outcome.Spent
 	// A spent outcome (quota or rate limit) puts the worker in a cooldown and says so
-	// in the run's error; routing to the next worker comes with the routing round.
+	// in the run's error; a read-only run picked by --to auto moves to the next worker
+	// (rerunSpent), a write run does not.
 	if final.outcome.Spent != "" {
 		until := run.CooldownUntil(final.outcome.Spent, final.outcome.ResetAt, now())
 		if err := run.SetCooldown(req.worker.Name, final.outcome.Spent, until); err != nil {
 			fmt.Fprintf(os.Stderr, "baton: could not record %s's cooldown: %v\n", req.worker.Name, err)
 		}
 		req.res.Error = spentNote(req.worker.Name, final.outcome.Spent, until) + req.res.Error
+		if req.mode == types.ModeWrite {
+			// A write run never fails over: its worktree and partial edits belong to
+			// the worker that made them.
+			req.res.Error += "; start a new run with --to auto to use another worker"
+		}
 	}
 	return report, nil
 }
@@ -380,9 +393,14 @@ func cmdExplore(cfg config.Config, args []string) error {
 	if info, err := os.Stat(workdir); err != nil || !info.IsDir() {
 		return fmt.Errorf("%s is not a directory", workdir)
 	}
-	w, err := pickWorker(cfg, b.to)
+	w, slot, err := pickWorker(cfg, b.to, workdir)
 	if err != nil {
 		return err
+	}
+	if slot != nil {
+		// Held from the pick to the run; released when runWorker returns (below) and
+		// again on any earlier return.
+		defer slot.Release()
 	}
 	if worktree.OptedOut(workdir, w.Name) {
 		return fmt.Errorf("%s opted out of %s (git config baton.%s false)", workdir, w.Name, w.Name)
@@ -430,14 +448,34 @@ func cmdExplore(cfg config.Config, args []string) error {
 		mode:    types.ModeExplore,
 		budget:  b,
 		addDirs: resolved,
+		slot:    slot,
 	})
+	if slot != nil {
+		slot.Release()
+	}
 	if err != nil {
 		return failRun(res, err)
 	}
 	if err := run.Save(res); err != nil {
 		return err
 	}
-	printResult(res, report)
+	// Failover, read-only runs only: a run picked by --to auto whose worker came back
+	// spent moves the same task to the next pick, once, as a new run. Only the final
+	// run's result and report are printed.
+	final, finalReport := res, report
+	if slot != nil && res.Spent != "" {
+		res2, report2, err := rerunSpent(cfg, res, readOnlyTask{
+			task: task, prompt: explorePreamble + string(task),
+			workdir: workdir, addDirs: resolved, budget: b,
+		})
+		if err != nil {
+			return err
+		}
+		if res2 != nil {
+			final, finalReport = res2, report2
+		}
+	}
+	printResult(final, finalReport)
 	return nil
 }
 
@@ -479,9 +517,14 @@ func cmdWrite(cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
-	w, err := pickWorker(cfg, b.to)
+	w, slot, err := pickWorker(cfg, b.to, repo)
 	if err != nil {
 		return err
+	}
+	if slot != nil {
+		// Held from the pick to the run; released when runWorker returns (below) and
+		// again on any earlier return.
+		defer slot.Release()
 	}
 	if worktree.OptedOut(repo, w.Name) {
 		return fmt.Errorf("%s opted out of %s (git config baton.%s false)", repo, w.Name, w.Name)
@@ -554,7 +597,13 @@ func cmdWrite(cfg config.Config, args []string) error {
 		res: res, worker: w, adapter: ad, prompt: prompt,
 		workdir: tree.Worktree, rw: []string{tree.Worktree},
 		mode: types.ModeWrite, budget: b,
+		slot: slot,
 	})
+	if slot != nil {
+		// Released when the run returns, before the commit and the optional review:
+		// a review by the same worker must be able to take the slot again.
+		slot.Release()
+	}
 	if err != nil {
 		return failRun(res, err)
 	}

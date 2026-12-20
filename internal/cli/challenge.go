@@ -87,11 +87,23 @@ func cmdChallenge(cfg config.Config, args []string) error {
 		return fmt.Errorf("%s is not a directory", workdir)
 	}
 	// The critic is a worker whose cli differs from the lead's — a different vendor
-	// sees different things; --to overrides.
+	// sees different things; --to overrides, and --to auto routes by tier.
 	lead := cfg.LeadWorker()
-	w, err := pickReviewer(cfg, lead.Name, lead.CLI, b.to)
+	var w config.Worker
+	var slot *run.Slot
+	if b.to == "auto" {
+		// Never the lead itself: the point is a second opinion.
+		w, slot, err = routeAuto(cfg, workdir, map[string]bool{lead.Name: true})
+	} else {
+		w, err = pickReviewer(cfg, lead.Name, lead.CLI, b.to)
+	}
 	if err != nil {
 		return err
+	}
+	if slot != nil {
+		// Held from the pick to the run; released when runWorker returns (below) and
+		// again on any earlier return.
+		defer slot.Release()
 	}
 	if worktree.OptedOut(workdir, w.Name) {
 		return fmt.Errorf("%s opted out of %s (git config baton.%s false)", workdir, w.Name, w.Name)
@@ -132,22 +144,44 @@ func cmdChallenge(cfg config.Config, args []string) error {
 		}
 		resolved = append(resolved, abs)
 	}
+	prompt := strings.ReplaceAll(challengePreamble, "{dir}", workdir) + string(task)
 	report, err := runWorker(runRequest{
 		res: res, worker: w, adapter: ad,
-		prompt:  strings.ReplaceAll(challengePreamble, "{dir}", workdir) + string(task),
+		prompt:  prompt,
 		workdir: workdir,
 		mode:    types.ModeExplore,
 		budget:  b,
 		addDirs: resolved,
+		slot:    slot,
 	})
+	if slot != nil {
+		slot.Release()
+	}
 	if err != nil {
 		return failRun(res, err)
 	}
 	if err := run.Save(res); err != nil {
 		return err
 	}
-	printResult(res, report)
-	if v := parseChallengeVerdict(report); v != "" {
+	// Failover, as for explore: a run picked by --to auto whose worker came back spent
+	// moves the same task to the next pick, once, as a new run; only the final run's
+	// result and report are printed.
+	final, finalReport := res, report
+	if slot != nil && res.Spent != "" {
+		res2, report2, err := rerunSpent(cfg, res, readOnlyTask{
+			task: task, title: res.Title, prompt: prompt,
+			workdir: workdir, addDirs: resolved, budget: b,
+			exclude: []string{lead.Name},
+		})
+		if err != nil {
+			return err
+		}
+		if res2 != nil {
+			final, finalReport = res2, report2
+		}
+	}
+	printResult(final, finalReport)
+	if v := parseChallengeVerdict(finalReport); v != "" {
 		fmt.Printf("\n--- verdict: %s ---\n", v)
 	}
 	return nil

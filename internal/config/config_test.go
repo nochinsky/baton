@@ -136,14 +136,15 @@ func TestUnknownKeys(t *testing.T) {
 
 func TestValidation(t *testing.T) {
 	for name, text := range map[string]string{
-		"bad name":     "[[worker]]\nname = \"Mistral\"\ncli = \"vibe\"\n",
-		"empty name":   "[[worker]]\ncli = \"vibe\"\n",
-		"duplicate":    "[[worker]]\nname = \"a\"\ncli = \"vibe\"\n[[worker]]\nname = \"a\"\ncli = \"vibe\"\n",
-		"unknown cli":  "[[worker]]\nname = \"a\"\ncli = \"nope\"\n",
-		"bad tier":     "[[worker]]\nname = \"a\"\ncli = \"vibe\"\ntier = \"plenty\"\n",
-		"bad parallel": "[[worker]]\nname = \"a\"\ncli = \"vibe\"\nparallel = -1\n",
-		"no workers":   "title = \"x\"\n",
-		"bad lead":     "lead = \"nope\"\n[[worker]]\nname = \"a\"\ncli = \"vibe\"\n",
+		"bad name":      "[[worker]]\nname = \"Mistral\"\ncli = \"vibe\"\n",
+		"empty name":    "[[worker]]\ncli = \"vibe\"\n",
+		"reserved name": "[[worker]]\nname = \"auto\"\ncli = \"vibe\"\n",
+		"duplicate":     "[[worker]]\nname = \"a\"\ncli = \"vibe\"\n[[worker]]\nname = \"a\"\ncli = \"vibe\"\n",
+		"unknown cli":   "[[worker]]\nname = \"a\"\ncli = \"nope\"\n",
+		"bad tier":      "[[worker]]\nname = \"a\"\ncli = \"vibe\"\ntier = \"plenty\"\n",
+		"bad parallel":  "[[worker]]\nname = \"a\"\ncli = \"vibe\"\nparallel = -1\n",
+		"no workers":    "title = \"x\"\n",
+		"bad lead":      "lead = \"nope\"\n[[worker]]\nname = \"a\"\ncli = \"vibe\"\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			writeConfig(t, text)
@@ -151,6 +152,15 @@ func TestValidation(t *testing.T) {
 				t.Errorf("expected an error for %s", name)
 			}
 		})
+	}
+}
+
+// TestReservedNameAuto is milestone 6b: a worker named auto is invalid — --to auto picks
+// the worker, so the name must stay unambiguous — and the error says it is reserved.
+func TestReservedNameAuto(t *testing.T) {
+	writeConfig(t, "[[worker]]\nname = \"auto\"\ncli = \"vibe\"\n")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Errorf("worker named auto: %v", err)
 	}
 }
 

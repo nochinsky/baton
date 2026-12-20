@@ -15,6 +15,10 @@ Run `baton workers` at the start: one line per worker with its CLI, model, tier 
 may run at once. Tiers: `free` (a local model: use freely), `cheap` (a large allowance),
 `scarce` (a small one: use when the task needs it). Prefer free, then cheap, then scarce.
 `--to NAME` picks a worker; without it, the first one.
+`--to auto` lets baton pick: the cheapest tier with a worker that isn't cooling down
+(it waits for a busy free worker rather than spending a scarce plan), and a read-only
+task moves on by itself if its worker turns out to be out of quota. Pick a worker
+yourself when the task needs a particular one.
 
 ## What to hand off
 
@@ -72,7 +76,8 @@ A reviewer's verdict (ship, fix first, rethink) is another opinion to check, not
 ## When something fails
 
 - `failed` with a transient error was already retried once. Try another worker.
-- A quota or rate-limit error: that worker is spent for now; move to the next by tier.
+- A quota or rate-limit error: baton has put that worker on a cooldown (`baton workers`
+  shows until when). Move on to another worker, or use `--to auto`.
 - `timed out` or `partial`: read the report, then `write --continue` with what is left, or
   a smaller task.
 - A worker failing every time: run `baton doctor`, then fix it as `baton guide setup`

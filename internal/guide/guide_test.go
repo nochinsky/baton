@@ -25,3 +25,20 @@ func TestText(t *testing.T) {
 		t.Errorf("workers section appears more than once")
 	}
 }
+
+// TestGuideMentionsAuto is milestone 6b: the guide tells the lead about --to auto, in
+// the workers section and in the quota bullet of the failure section.
+func TestGuideMentionsAuto(t *testing.T) {
+	text := Text("mistral         vibe     -                        cheap    3 -\n")
+	for _, want := range []string{
+		"`--to auto` lets baton pick: the cheapest tier with a worker that isn't cooling down",
+		"or use `--to auto`",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("guide lacks %q", want)
+		}
+	}
+	if strings.Contains(text, "that worker is spent for now") {
+		t.Errorf("guide still has the old quota bullet")
+	}
+}

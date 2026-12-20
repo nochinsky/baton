@@ -76,6 +76,8 @@ func commitAll(t *testing.T, repo, msg string) string {
 }
 
 func TestPickReviewer(t *testing.T) {
+	// the default pick now reads cooldown state: keep it away from the real state dir
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	cfg := config.Config{Workers: []config.Worker{
 		{Name: "local", CLI: "vibe"},
 		{Name: "mistral", CLI: "vibe"},
@@ -111,6 +113,7 @@ func TestPickReviewer(t *testing.T) {
 }
 
 func TestPickReviewerWarnsOnAuthor(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	cfg := config.Config{Workers: []config.Worker{
 		{Name: "mistral", CLI: "vibe"},
 		{Name: "claude", CLI: "claude"},

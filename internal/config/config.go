@@ -105,6 +105,9 @@ func (c *Config) validate() error {
 		if !nameRE.MatchString(w.Name) {
 			return fmt.Errorf("worker %d: name %q must match [a-z0-9-]+", i+1, w.Name)
 		}
+		if w.Name == "auto" {
+			return fmt.Errorf("worker %d: name %q is reserved: --to auto picks the worker", i+1, w.Name)
+		}
 		if seen[w.Name] {
 			return fmt.Errorf("duplicate worker name %q", w.Name)
 		}
