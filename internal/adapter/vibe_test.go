@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+
+	"github.com/nochinsky/baton/internal/types"
 )
 
 func TestStatusParsing(t *testing.T) {
@@ -15,27 +17,28 @@ func TestStatusParsing(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name string
-		code int
-		out  string
-		want string
+		name      string
+		code      int
+		out       string
+		want      types.Status
+		wantLimit bool
 	}{
-		{"status done", 0, "report\nSTATUS: done\n", "done"},
-		{"status partial bold", 0, "report\n**STATUS:** partial\n", "partial"},
-		{"status blocked lowercase", 0, "status: blocked", "blocked"},
-		{"status bold value", 0, "STATUS: **done**", "done"},
-		{"last status wins", 0, "STATUS: done\nmore\nSTATUS: partial\n", "partial"},
-		{"no status exit 0", 0, "just a report\n", "unknown"},
-		{"no status exit 1", 1, "just a report\n", "failed"},
-		{"empty report exit 0", 0, "", "failed"},
-		{"exit 3 with status", 3, "report\nSTATUS: done\n", "done, hit the time limit"},
-		{"exit 3 no status", 3, "report\n", "timed out"},
-		{"exit 3 empty report", 3, "", "timed out"},
+		{"status done", 0, "report\nSTATUS: done\n", types.StatusDone, false},
+		{"status partial bold", 0, "report\n**STATUS:** partial\n", types.StatusPartial, false},
+		{"status blocked lowercase", 0, "status: blocked", types.StatusBlocked, false},
+		{"status bold value", 0, "STATUS: **done**", types.StatusDone, false},
+		{"last status wins", 0, "STATUS: done\nmore\nSTATUS: partial\n", types.StatusPartial, false},
+		{"no status exit 0", 0, "just a report\n", types.StatusUnknown, false},
+		{"no status exit 1", 1, "just a report\n", types.StatusFailed, false},
+		{"empty report exit 0", 0, "", types.StatusFailed, false},
+		{"exit 3 with status", 3, "report\nSTATUS: done\n", types.StatusDone, true},
+		{"exit 3 no status", 3, "report\n", types.StatusTimedOut, false},
+		{"exit 3 empty report", 3, "", types.StatusTimedOut, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			oc := (vibe{}).ParseOutcome(tc.code, tc.out, dir, stderr)
-			if oc.Status != tc.want {
-				t.Errorf("status %q, want %q", oc.Status, tc.want)
+			if oc.Status != tc.want || oc.HitTimeLimit != tc.wantLimit {
+				t.Errorf("status %q hitTimeLimit %v, want %q %v", oc.Status, oc.HitTimeLimit, tc.want, tc.wantLimit)
 			}
 		})
 	}
@@ -48,7 +51,7 @@ func TestFailureErrorIsStderrTail(t *testing.T) {
 		t.Fatal(err)
 	}
 	oc := (vibe{}).ParseOutcome(1, "some report\n", dir, stderr)
-	if oc.Status != "failed" {
+	if oc.Status != types.StatusFailed {
 		t.Errorf("status %q", oc.Status)
 	}
 	if oc.Error != "l3 | l4 | l5 | l6 | l7" {
@@ -56,7 +59,7 @@ func TestFailureErrorIsStderrTail(t *testing.T) {
 	}
 	// a run with a STATUS line is not a failure even at exit 1, as run_vibe computed it
 	oc = (vibe{}).ParseOutcome(1, "report\nSTATUS: done\n", dir, stderr)
-	if oc.Status != "done" || oc.Error != "" {
+	if oc.Status != types.StatusDone || oc.Error != "" {
 		t.Errorf("status %q error %q", oc.Status, oc.Error)
 	}
 }
@@ -125,19 +128,19 @@ func TestTransient(t *testing.T) {
 	// the keyring timeout on a failed run is transient
 	write(keyring)
 	oc := (vibe{}).ParseOutcome(1, "", dir, stderr)
-	if oc.Status != "failed" || !oc.Transient {
+	if oc.Status != types.StatusFailed || !oc.Transient {
 		t.Errorf("status %q transient %v", oc.Status, oc.Transient)
 	}
 	// any other failure is not
 	write("some other error\n")
 	oc = (vibe{}).ParseOutcome(1, "", dir, stderr)
-	if oc.Status != "failed" || oc.Transient {
+	if oc.Status != types.StatusFailed || oc.Transient {
 		t.Errorf("status %q transient %v", oc.Status, oc.Transient)
 	}
 	// a run with a STATUS line did not fail, keyring message or not
 	write(keyring)
 	oc = (vibe{}).ParseOutcome(1, "report\nSTATUS: done\n", dir, stderr)
-	if oc.Status != "done" || oc.Transient {
+	if oc.Status != types.StatusDone || oc.Transient {
 		t.Errorf("status %q transient %v", oc.Status, oc.Transient)
 	}
 	// the message counts anywhere in stderr, not just in the 5-line error tail

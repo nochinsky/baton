@@ -18,46 +18,89 @@ import (
 
 	"github.com/nochinsky/baton/internal/adapter"
 	"github.com/nochinsky/baton/internal/config"
+	"github.com/nochinsky/baton/internal/types"
 )
 
 // Record is one run's result.json. The json keys are vibe-task's res dict keys, so
 // records written by older bats still load. Usage lives in the adapter package:
 // adapter cannot import run (run imports config, which imports adapter).
 type Record struct {
-	ID       string         `json:"id"`
-	Mode     string         `json:"mode"` // explore | write | review
-	Worker   string         `json:"worker"`
-	Status   string         `json:"status,omitempty"`
-	Seconds  int            `json:"seconds,omitempty"`
-	Exit     int            `json:"exit,omitempty"`
-	Dir      string         `json:"dir,omitempty"`  // explore
-	Repo     string         `json:"repo,omitempty"` // write
-	Branch   string         `json:"branch,omitempty"`
-	Worktree string         `json:"worktree,omitempty"`
-	Base     string         `json:"base,omitempty"`
-	Start    string         `json:"start,omitempty"`
-	Commit   string         `json:"commit,omitempty"`
-	Title    string         `json:"title,omitempty"`
-	Linked   []string       `json:"linked,omitempty"`
-	Files    []string       `json:"files,omitempty"`
-	Diffstat string         `json:"diffstat,omitempty"`
-	Usage    *adapter.Usage `json:"usage,omitempty"`
-	Error    string         `json:"error,omitempty"`
-	Report   string         `json:"report,omitempty"` // path of report.md
-	Rounds   int            `json:"rounds,omitempty"`
-	Created  float64        `json:"created,omitempty"` // unix seconds
-	Applied  float64        `json:"applied,omitempty"`
-	Cleaned  string         `json:"cleaned,omitempty"`
-	Of       string         `json:"of,omitempty"`      // review: the reviewed run's id
-	Verdict  string         `json:"verdict,omitempty"` // review: ship | fix-first | rethink | unknown
-	Reviews  []Review       `json:"reviews,omitempty"` // write: the reviews of this run
+	ID           string         `json:"id"`
+	Mode         types.Mode     `json:"mode"` // explore | write | review
+	Worker       string         `json:"worker"`
+	Status       types.Status   `json:"status,omitempty"`
+	HitTimeLimit bool           `json:"hit_time_limit,omitempty"` // hit the limit after reporting a status
+	Seconds      int            `json:"seconds,omitempty"`
+	Exit         int            `json:"exit,omitempty"`
+	Dir          string         `json:"dir,omitempty"`  // explore
+	Repo         string         `json:"repo,omitempty"` // write
+	Branch       string         `json:"branch,omitempty"`
+	Worktree     string         `json:"worktree,omitempty"`
+	Base         string         `json:"base,omitempty"`
+	Start        string         `json:"start,omitempty"`
+	Commit       string         `json:"commit,omitempty"`
+	Title        string         `json:"title,omitempty"`
+	Linked       []string       `json:"linked,omitempty"`
+	Files        []string       `json:"files,omitempty"`
+	Diffstat     string         `json:"diffstat,omitempty"`
+	Usage        *adapter.Usage `json:"usage,omitempty"`
+	Error        string         `json:"error,omitempty"`
+	Report       string         `json:"report,omitempty"` // path of report.md
+	Rounds       int            `json:"rounds,omitempty"`
+	Created      float64        `json:"created,omitempty"` // unix seconds
+	Applied      float64        `json:"applied,omitempty"`
+	Cleaned      string         `json:"cleaned,omitempty"`
+	Of           string         `json:"of,omitempty"`      // review: the reviewed run's id
+	Verdict      types.Verdict  `json:"verdict,omitempty"` // review: ship | fix-first | rethink | unknown
+	Reviews      []Review       `json:"reviews,omitempty"` // write: the reviews of this run
 }
 
 // Review is one review of a write run, as appended to the author's record.
 type Review struct {
-	ID      string `json:"id"`
-	By      string `json:"by"`
-	Verdict string `json:"verdict"`
+	ID      string        `json:"id"`
+	By      string        `json:"by"`
+	Verdict types.Verdict `json:"verdict"`
+}
+
+// timeLimitSuffix is how records written by an older baton marked a run that hit the
+// time limit after reporting a status: the status text ended with this suffix.
+const timeLimitSuffix = ", hit the time limit"
+
+// UnmarshalJSON reads a record, including the old form that wrote the time limit into
+// the status text: "<status>, hit the time limit" becomes that status with
+// HitTimeLimit set, and "timed out" reads as StatusTimedOut. Writing always uses the
+// new form: status and hit_time_limit as separate fields.
+func (r *Record) UnmarshalJSON(data []byte) error {
+	type plain Record
+	var v struct {
+		plain
+		Status types.Status `json:"status,omitempty"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*r = Record(v.plain)
+	s := string(v.Status)
+	if strings.HasSuffix(s, timeLimitSuffix) {
+		r.Status = types.Status(strings.TrimSuffix(s, timeLimitSuffix))
+		r.HitTimeLimit = true
+	} else {
+		r.Status = v.Status
+	}
+	return nil
+}
+
+// StatusText formats a status for display (list, the printed result): "<status>, hit
+// the time limit" when the run reported a status and then hit the time limit, the
+// status alone otherwise.
+func StatusText(status types.Status, hitTimeLimit bool) string {
+	if hitTimeLimit {
+		switch status {
+		case types.StatusDone, types.StatusPartial, types.StatusBlocked:
+			return string(status) + timeLimitSuffix
+		}
+	}
+	return string(status)
 }
 
 // RunsDir is the directory runs live in.
@@ -234,7 +277,7 @@ func Prune() {
 		if r.Created >= cutoff {
 			continue
 		}
-		if r.Mode == "write" {
+		if r.Mode == types.ModeWrite {
 			if r.Worktree == "" {
 				continue
 			}

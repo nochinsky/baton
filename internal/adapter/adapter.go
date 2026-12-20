@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/nochinsky/baton/internal/types"
 )
 
 // Run describes one round of work for Argv and Sandbox.
@@ -53,11 +55,12 @@ type Usage struct {
 // Outcome is what a run produced, as the adapter reads it from the CLI's exit code,
 // stdout and export.
 type Outcome struct {
-	Report    string // the CLI's stdout, trimmed
-	Status    string // done, partial, blocked, failed, unknown, timed out, ...
-	Usage     *Usage // nil when the CLI reported no usage
-	Error     string // on failure: the last lines of stderr
-	Transient bool   // the failure is transient (e.g. the OS keyring timed out): worth one retry
+	Report       string       // the CLI's stdout, trimmed
+	Status       types.Status // done, partial, blocked, failed, unknown, timed out
+	HitTimeLimit bool         // the run hit the time limit after reporting a status
+	Usage        *Usage       // nil when the CLI reported no usage
+	Error        string       // on failure: the last lines of stderr
+	Transient    bool         // the failure is transient (e.g. the OS keyring timed out): worth one retry
 }
 
 // An Adapter is one worker CLI.
@@ -103,16 +106,18 @@ func For(cli string) (Adapter, error) {
 
 // statusRE matches a report's STATUS line, as the preambles ask for: STATUS: done,
 // STATUS: partial or STATUS: blocked, case-insensitive, optionally in bold markers.
-var statusRE = regexp.MustCompile(`(?im)^\s*\**STATUS:?\**:?\s*\**\s*(done|partial|blocked)`)
+// The value must be whole: only whitespace and bold markers may follow it before the
+// end of the line, so "STATUS: done-ish" does not parse as done.
+var statusRE = regexp.MustCompile(`(?im)^\s*\**STATUS:?\**:?\s*\**\s*(done|partial|blocked)\s*\**\s*$`)
 
 // reportStatus returns the status named in the report's last STATUS line, and whether
 // the report has one. Both adapters read the status this way, as run_vibe did.
-func reportStatus(report string) (string, bool) {
+func reportStatus(report string) (types.Status, bool) {
 	m := statusRE.FindAllStringSubmatch(report, -1)
 	if len(m) == 0 {
 		return "", false
 	}
-	return strings.ToLower(m[len(m)-1][1]), true
+	return types.Status(strings.ToLower(m[len(m)-1][1])), true
 }
 
 // stderrText reads a run's stderr log, normalizing CRLF; a missing log reads as empty.

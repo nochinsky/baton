@@ -617,7 +617,8 @@ func TestTimeLimitEnforced(t *testing.T) {
 		if !strings.Contains(stdout, `"status": "done, hit the time limit"`) {
 			t.Errorf("stdout:\n%s", stdout)
 		}
-		if res := loadResult(t, state, runID(t, state)); res["status"] != "done, hit the time limit" {
+		// the record writes the new form: the status and the limit as separate fields
+		if res := loadResult(t, state, runID(t, state)); res["status"] != "done" || res["hit_time_limit"] != true {
 			t.Errorf("result: %v", res)
 		}
 	})

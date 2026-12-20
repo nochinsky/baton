@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/nochinsky/baton/internal/types"
 )
 
 // opencode is the opencode CLI adapter (opencode run).
@@ -197,11 +199,11 @@ func (opencode) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outc
 		if s, ok := reportStatus(oc.Report); ok {
 			oc.Status = s
 		} else {
-			oc.Status = "unknown"
+			oc.Status = types.StatusUnknown
 		}
 		return oc
 	}
-	oc.Status = "failed"
+	oc.Status = types.StatusFailed
 	for _, msg := range failures {
 		if codexTransient(msg) {
 			oc.Transient = true

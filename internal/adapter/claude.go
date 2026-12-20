@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/nochinsky/baton/internal/types"
 )
 
 // claude is the Claude Code CLI adapter.
@@ -95,11 +97,11 @@ func (claude) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcom
 		oc.Report = strings.TrimSpace(e.Result)
 	}
 	if failed {
-		oc.Status = "failed"
+		oc.Status = types.StatusFailed
 	} else if s, ok := reportStatus(oc.Report); ok {
 		oc.Status = s
 	} else {
-		oc.Status = "unknown"
+		oc.Status = types.StatusUnknown
 	}
 	if e != nil && (e.Usage != nil || e.TotalCostUSD != nil) {
 		u := &Usage{CostUSD: e.TotalCostUSD}

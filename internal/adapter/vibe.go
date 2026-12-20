@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/nochinsky/baton/internal/types"
 )
 
 // vibe is the Mistral Vibe CLI adapter.
@@ -75,19 +77,17 @@ func (vibe) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome 
 	if !hasStatus {
 		switch {
 		case code != 0 && code != 3, report == "":
-			status = "failed"
+			status = types.StatusFailed
 		default:
-			status = "unknown"
-		}
-	}
-	if code == 3 {
-		if hasStatus {
-			status += ", hit the time limit"
-		} else {
-			status = "timed out"
+			status = types.StatusUnknown
 		}
 	}
 	oc := Outcome{Report: report, Status: status}
+	if code == 3 {
+		// Vibe's own time limit: a reported status is kept and the limit recorded
+		// separately; no STATUS line means the run timed out.
+		oc.Status, oc.HitTimeLimit = oc.Status.WithTimeLimit()
+	}
 	filepath.Walk(outputDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() || info.Name() != "export.json" {
 			return nil
@@ -118,7 +118,7 @@ func (vibe) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome 
 		oc.Usage = usage
 		return nil
 	})
-	if status == "failed" {
+	if oc.Status == types.StatusFailed {
 		text := stderrText(stderrLog)
 		// Vibe's message when the OS keyring times out on sign-in; the run is
 		// worth one retry. It counts anywhere in stderr, not just the tail.

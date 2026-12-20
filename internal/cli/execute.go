@@ -18,15 +18,16 @@ import (
 	"github.com/nochinsky/baton/internal/adapter"
 	"github.com/nochinsky/baton/internal/config"
 	"github.com/nochinsky/baton/internal/run"
+	"github.com/nochinsky/baton/internal/types"
 	"github.com/nochinsky/baton/internal/worktree"
 )
 
 // limits are the default budgets per mode, as vibe-task's LIMITS: max turns, max tokens,
 // seconds. A review runs with explore's budgets.
-var limits = map[string][3]int{
-	"explore": {60, 1_500_000, 540},
-	"write":   {100, 4_000_000, 1800},
-	"review":  {60, 1_500_000, 540},
+var limits = map[types.Mode][3]int{
+	types.ModeExplore: {60, 1_500_000, 540},
+	types.ModeWrite:   {100, 4_000_000, 1800},
+	types.ModeReview:  {60, 1_500_000, 540},
 }
 
 // explorePreamble is vibe-task's EXPLORE_PREAMBLE, with "(Claude)" replaced.
@@ -88,8 +89,8 @@ type runRequest struct {
 	adapter adapter.Adapter
 	prompt  string
 	workdir string
-	rw      []string // writable paths besides the export dir
-	mode    string   // "explore", "write" or "review"
+	rw      []string   // writable paths besides the export dir
+	mode    types.Mode // explore, write or review
 	budget  budget
 	addDirs []string // explore: extra readable directories
 }
@@ -110,19 +111,6 @@ type attemptResult struct {
 	stdout   string
 	seconds  float64 // running time, from after the slot was acquired to the exit
 	deadline bool    // baton's own time limit fired
-}
-
-// timeLimitStatus is the status of a run baton's own deadline killed: "timed out", or
-// "<status>, hit the time limit" when the report had a STATUS line (the adapter's status
-// is then done, partial or blocked, optionally already suffixed).
-func timeLimitStatus(status string) string {
-	base := strings.TrimSuffix(status, ", hit the time limit")
-	switch base {
-	case "done", "partial", "blocked":
-		return base + ", hit the time limit"
-	default:
-		return "timed out"
-	}
 }
 
 // runWorker runs one round of the worker in the sandbox and fills res with the outcome,
@@ -168,7 +156,7 @@ func runWorker(req runRequest) (string, error) {
 		adapterRun := adapter.Run{
 			PromptFile: promptFile,
 			Workdir:    req.workdir,
-			ReadOnly:   req.mode == "explore" || req.mode == "review",
+			ReadOnly:   req.mode == types.ModeExplore || req.mode == types.ModeReview,
 			MaxTurns:   turns,
 			MaxTokens:  tokens,
 			TimeLimit:  seconds,
@@ -251,8 +239,9 @@ func runWorker(req runRequest) (string, error) {
 		result.outcome = req.adapter.ParseOutcome(result.code, result.stdout, exportDir, stderrLog)
 		if result.deadline {
 			// Baton's own deadline fired: the run hit the time limit, whatever the
-			// adapter parsed from the exit code.
-			result.outcome.Status = timeLimitStatus(result.outcome.Status)
+			// adapter parsed from the exit code. A reported status is kept and the
+			// limit recorded separately; no STATUS line means the run timed out.
+			result.outcome.Status, result.outcome.HitTimeLimit = result.outcome.Status.WithTimeLimit()
 		}
 		return result, nil
 	}
@@ -286,13 +275,14 @@ func runWorker(req runRequest) (string, error) {
 	}
 	req.res.Rounds = rnd
 	req.res.Status = final.outcome.Status
+	req.res.HitTimeLimit = final.outcome.HitTimeLimit
 	req.res.Exit = final.code
 	// Seconds sums the attempts' running times: the wait for a slot and the wait
 	// before a retry are not running time.
 	req.res.Seconds = int(math.Round(running))
 	req.res.Usage = final.outcome.Usage
 	req.res.Report = filepath.Join(d, "report.md")
-	if final.outcome.Status == "failed" {
+	if final.outcome.Status == types.StatusFailed {
 		req.res.Error = final.outcome.Error
 	}
 	return report, nil
@@ -355,7 +345,7 @@ func cmdExplore(cfg config.Config, args []string) error {
 	}
 	res := &run.Record{
 		ID:      id,
-		Mode:    "explore",
+		Mode:    types.ModeExplore,
 		Worker:  w.Name,
 		Dir:     workdir,
 		Created: now(),
@@ -375,7 +365,7 @@ func cmdExplore(cfg config.Config, args []string) error {
 		res: res, worker: w, adapter: ad,
 		prompt:  explorePreamble + string(task),
 		workdir: workdir,
-		mode:    "explore",
+		mode:    types.ModeExplore,
 		budget:  b,
 		addDirs: resolved,
 	})
@@ -458,7 +448,7 @@ func cmdWrite(cfg config.Config, args []string) error {
 	}
 	res := &run.Record{
 		ID:       id,
-		Mode:     "write",
+		Mode:     types.ModeWrite,
 		Worker:   w.Name,
 		Repo:     repo,
 		Branch:   tree.Branch,
@@ -479,7 +469,7 @@ func cmdWrite(cfg config.Config, args []string) error {
 	report, err := runWorker(runRequest{
 		res: res, worker: w, adapter: ad, prompt: prompt,
 		workdir: tree.Worktree, rw: []string{tree.Worktree},
-		mode: "write", budget: b,
+		mode: types.ModeWrite, budget: b,
 	})
 	if err != nil {
 		return err
@@ -493,7 +483,7 @@ func continueWrite(cfg config.Config, b *budget, id string, task []byte, review 
 	if err != nil {
 		return err
 	}
-	if res.Mode != "write" || res.Cleaned != "" || res.Applied != 0 {
+	if res.Mode != types.ModeWrite || res.Cleaned != "" || res.Applied != 0 {
 		return fmt.Errorf("run %s can't be continued (not a write run, or already applied/cleaned)", id)
 	}
 	if b.to != "" && b.to != res.Worker {
@@ -532,7 +522,7 @@ func continueWrite(cfg config.Config, b *budget, id string, task []byte, review 
 	report, err := runWorker(runRequest{
 		res: res, worker: w, adapter: ad, prompt: prompt,
 		workdir: res.Worktree, rw: []string{res.Worktree},
-		mode: "write", budget: *b,
+		mode: types.ModeWrite, budget: *b,
 	})
 	if err != nil {
 		return err

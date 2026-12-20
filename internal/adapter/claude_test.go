@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nochinsky/baton/internal/types"
 )
 
 func TestClaudeArgv(t *testing.T) {
@@ -88,7 +90,7 @@ func TestClaudeOutcomeSuccess(t *testing.T) {
 	// success with a STATUS line: the report is the result field, the status from it
 	out := claudeJSON("the report\nSTATUS: done", nil)
 	oc := (claude{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "done" || oc.Report != "the report\nSTATUS: done" {
+	if oc.Status != types.StatusDone || oc.Report != "the report\nSTATUS: done" {
 		t.Errorf("status %q report %q", oc.Status, oc.Report)
 	}
 	if oc.Error != "" || oc.Transient {
@@ -106,13 +108,13 @@ func TestClaudeOutcomeSuccess(t *testing.T) {
 	// success without a STATUS line is unknown
 	out = claudeJSON("just a report", nil)
 	oc = (claude{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "unknown" {
+	if oc.Status != types.StatusUnknown {
 		t.Errorf("status %q", oc.Status)
 	}
 	// no terminal reason: the stop reason falls back
 	out = claudeJSON("r\nSTATUS: partial", func(e map[string]any) { e["terminal_reason"] = "" })
 	oc = (claude{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "partial" || oc.Usage == nil || oc.Usage.StopReason != "end_turn" {
+	if oc.Status != types.StatusPartial || oc.Usage == nil || oc.Usage.StopReason != "end_turn" {
 		t.Errorf("status %q usage %+v", oc.Status, oc.Usage)
 	}
 }
@@ -134,7 +136,7 @@ func TestClaudeOutcomeFailed(t *testing.T) {
 		e["api_error_status"] = 529
 	})
 	oc := (claude{}).ParseOutcome(1, out, dir, stderr)
-	if oc.Status != "failed" || !oc.Transient {
+	if oc.Status != types.StatusFailed || !oc.Transient {
 		t.Errorf("status %q transient %v", oc.Status, oc.Transient)
 	}
 	for _, want := range []string{"error_api", "529", "l2 | l3 | l4 | l5 | l6"} {
@@ -149,18 +151,18 @@ func TestClaudeOutcomeFailed(t *testing.T) {
 		e["api_error_status"] = 429
 	})
 	oc = (claude{}).ParseOutcome(1, out, dir, stderr)
-	if oc.Status != "failed" || oc.Transient {
+	if oc.Status != types.StatusFailed || oc.Transient {
 		t.Errorf("status %q transient %v", oc.Status, oc.Transient)
 	}
 	// a non-zero exit code fails the run even when the JSON says success
 	out = claudeJSON("the report\nSTATUS: done", nil)
 	oc = (claude{}).ParseOutcome(1, out, dir, stderr)
-	if oc.Status != "failed" {
+	if oc.Status != types.StatusFailed {
 		t.Errorf("status %q", oc.Status)
 	}
 	// stdout that isn't the JSON: failed, the error from stderr
 	oc = (claude{}).ParseOutcome(1, "not json at all", dir, stderr)
-	if oc.Status != "failed" || oc.Transient {
+	if oc.Status != types.StatusFailed || oc.Transient {
 		t.Errorf("status %q transient %v", oc.Status, oc.Transient)
 	}
 	if oc.Error != "l2 | l3 | l4 | l5 | l6" {
@@ -171,7 +173,7 @@ func TestClaudeOutcomeFailed(t *testing.T) {
 	}
 	// "null" is not the result object either
 	oc = (claude{}).ParseOutcome(0, "null", dir, stderr)
-	if oc.Status != "failed" {
+	if oc.Status != types.StatusFailed {
 		t.Errorf("status %q", oc.Status)
 	}
 }

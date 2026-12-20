@@ -9,6 +9,7 @@ import (
 	"github.com/nochinsky/baton/internal/adapter"
 	"github.com/nochinsky/baton/internal/config"
 	"github.com/nochinsky/baton/internal/run"
+	"github.com/nochinsky/baton/internal/types"
 )
 
 // setupDirect points the state and home dirs at temp dirs and replaces the sandbox
@@ -37,12 +38,12 @@ func directRequest(t *testing.T, worker config.Worker, ad adapter.Adapter) runRe
 		t.Fatal(err)
 	}
 	return runRequest{
-		res:     &run.Record{ID: id, Mode: "explore", Worker: worker.Name},
+		res:     &run.Record{ID: id, Mode: types.ModeExplore, Worker: worker.Name},
 		worker:  worker,
 		adapter: ad,
 		prompt:  "task\n",
 		workdir: t.TempDir(),
-		mode:    "explore",
+		mode:    types.ModeExplore,
 	}
 }
 

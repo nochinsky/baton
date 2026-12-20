@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nochinsky/baton/internal/run"
+	"github.com/nochinsky/baton/internal/types"
 )
 
 func git(t *testing.T, dir string, args ...string) string {
@@ -139,7 +140,7 @@ func TestCreateSnapshotCommitApplyClean(t *testing.T) {
 		}
 	}
 	res := &run.Record{
-		ID: "0101-010101-test", Mode: "write", Worker: "mistral",
+		ID: "0101-010101-test", Mode: types.ModeWrite, Worker: "mistral",
 		Repo: repo, Branch: tree.Branch, Worktree: tree.Worktree,
 		Base: tree.Base, Title: "test", Start: tree.Start,
 		Linked: tree.Linked, Rounds: 1,
@@ -304,7 +305,7 @@ func TestApplyConflictLeavesRepoUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := &run.Record{
-		ID: "0101-010101-conflict", Mode: "write", Worker: "mistral",
+		ID: "0101-010101-conflict", Mode: types.ModeWrite, Worker: "mistral",
 		Repo: repo, Branch: tree.Branch, Worktree: tree.Worktree,
 		Title: "test", Start: tree.Start, Rounds: 1,
 	}
@@ -350,7 +351,7 @@ func TestCommitEditsRefusesChangedGitFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := &run.Record{
-		ID: "0101-010101-gitfile", Mode: "write", Worker: "mistral",
+		ID: "0101-010101-gitfile", Mode: types.ModeWrite, Worker: "mistral",
 		Repo: repo, Branch: tree.Branch, Worktree: tree.Worktree,
 		Title: "test", Start: tree.Start, Rounds: 1,
 	}
@@ -417,7 +418,7 @@ func TestCommitEditsRunsNoHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := &run.Record{
-		ID: "0101-010101-hooks", Mode: "write", Worker: "mistral",
+		ID: "0101-010101-hooks", Mode: types.ModeWrite, Worker: "mistral",
 		Repo: repo, Branch: tree.Branch, Worktree: tree.Worktree,
 		Title: "test", Start: tree.Start, Rounds: 1,
 	}

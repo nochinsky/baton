@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/nochinsky/baton/internal/types"
 )
 
 func TestCodexArgv(t *testing.T) {
@@ -181,7 +183,7 @@ func TestCodexOutcomeSuccess(t *testing.T) {
 		codexUsageLine,
 	)
 	oc := (codex{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "done" || oc.Report != "the report\nSTATUS: done" {
+	if oc.Status != types.StatusDone || oc.Report != "the report\nSTATUS: done" {
 		t.Errorf("status %q report %q", oc.Status, oc.Report)
 	}
 	if oc.Error != "" || oc.Transient {
@@ -201,7 +203,7 @@ func TestCodexOutcomeSuccess(t *testing.T) {
 		codexUsageLine,
 	)
 	oc = (codex{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "unknown" {
+	if oc.Status != types.StatusUnknown {
 		t.Errorf("status %q", oc.Status)
 	}
 	// the last agent_message and the last turn.completed win
@@ -212,7 +214,7 @@ func TestCodexOutcomeSuccess(t *testing.T) {
 		codexUsageLine,
 	)
 	oc = (codex{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "partial" || oc.Report != "second\nSTATUS: partial" {
+	if oc.Status != types.StatusPartial || oc.Report != "second\nSTATUS: partial" {
 		t.Errorf("status %q report %q", oc.Status, oc.Report)
 	}
 	if oc.Usage == nil || oc.Usage.InputTokens == nil || *oc.Usage.InputTokens != 12065 {
@@ -225,7 +227,7 @@ func TestCodexOutcomeSuccess(t *testing.T) {
 		codexUsageLine,
 	)
 	oc = (codex{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "done" || oc.Error != "" {
+	if oc.Status != types.StatusDone || oc.Error != "" {
 		t.Errorf("warning item: status %q error %q", oc.Status, oc.Error)
 	}
 }
@@ -246,7 +248,7 @@ func TestCodexOutcomeFailed(t *testing.T) {
 		`{"type":"turn.failed","error":{"message":"stream disconnected"}}`,
 	)
 	oc := (codex{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "failed" || oc.Transient {
+	if oc.Status != types.StatusFailed || oc.Transient {
 		t.Errorf("status %q transient %v", oc.Status, oc.Transient)
 	}
 	for _, want := range []string{"stream disconnected", "l2 | l3 | l4 | l5 | l6"} {
@@ -257,7 +259,7 @@ func TestCodexOutcomeFailed(t *testing.T) {
 	// a top-level error event fails the run too
 	out = codexLines(`{"type":"error","message":"bad request"}`)
 	oc = (codex{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "failed" || !strings.Contains(oc.Error, "bad request") {
+	if oc.Status != types.StatusFailed || !strings.Contains(oc.Error, "bad request") {
 		t.Errorf("status %q error %q", oc.Status, oc.Error)
 	}
 	// no turn.completed: failed even at exit 0 with a report
@@ -265,7 +267,7 @@ func TestCodexOutcomeFailed(t *testing.T) {
 		`{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"r\nSTATUS: done"}}`,
 	)
 	oc = (codex{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "failed" {
+	if oc.Status != types.StatusFailed {
 		t.Errorf("status %q", oc.Status)
 	}
 	// a non-zero exit code fails the run even when the events say success
@@ -274,7 +276,7 @@ func TestCodexOutcomeFailed(t *testing.T) {
 		codexUsageLine,
 	)
 	oc = (codex{}).ParseOutcome(1, out, dir, stderr)
-	if oc.Status != "failed" {
+	if oc.Status != types.StatusFailed {
 		t.Errorf("status %q", oc.Status)
 	}
 	// an item error that is not a warning is a failure
@@ -284,12 +286,12 @@ func TestCodexOutcomeFailed(t *testing.T) {
 		codexUsageLine,
 	)
 	oc = (codex{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "failed" || !strings.Contains(oc.Error, "tool failed") {
+	if oc.Status != types.StatusFailed || !strings.Contains(oc.Error, "tool failed") {
 		t.Errorf("status %q error %q", oc.Status, oc.Error)
 	}
 	// not JSON lines at all: no turn.completed, so failed; lenient, no crash
 	oc = (codex{}).ParseOutcome(0, "not json\n", dir, stderr)
-	if oc.Status != "failed" {
+	if oc.Status != types.StatusFailed {
 		t.Errorf("status %q", oc.Status)
 	}
 }
@@ -317,7 +319,7 @@ func TestCodexTransient(t *testing.T) {
 	} {
 		out := codexLines(`{"type":"turn.failed","error":{"message":` + strconv.Quote(tc.msg) + `}}`)
 		oc := (codex{}).ParseOutcome(1, out, dir, stderr)
-		if oc.Status != "failed" {
+		if oc.Status != types.StatusFailed {
 			t.Errorf("%q: status %q", tc.msg, oc.Status)
 		}
 		if oc.Transient != tc.want {

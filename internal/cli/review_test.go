@@ -13,6 +13,7 @@ import (
 	"github.com/nochinsky/baton/internal/adapter"
 	"github.com/nochinsky/baton/internal/config"
 	"github.com/nochinsky/baton/internal/run"
+	"github.com/nochinsky/baton/internal/types"
 	"github.com/nochinsky/baton/internal/worktree"
 )
 
@@ -131,18 +132,21 @@ func TestPickReviewerWarnsOnAuthor(t *testing.T) {
 }
 
 func TestParseVerdict(t *testing.T) {
-	for _, c := range []struct{ report, want string }{
-		{"looks good\nVERDICT: ship", "ship"},
-		{"VERDICT: fix-first", "fix-first"},
-		{"VERDICT: fix first", "fix-first"},
-		{"VERDICT: rethink", "rethink"},
-		{"VERDICT: SHIP", "ship"},
-		{"**VERDICT: ship**", "ship"},
-		{"**VERDICT: fix-first**", "fix-first"},
-		{"VERDICT: rethink\n\non reflection, not so bad\nVERDICT: ship", "ship"}, // the last one wins
-		{"no verdict line", "unknown"},
-		{"STATUS: done", "unknown"},
-		{"", "unknown"},
+	for _, c := range []struct {
+		report string
+		want   types.Verdict
+	}{
+		{"looks good\nVERDICT: ship", types.VerdictShip},
+		{"VERDICT: fix-first", types.VerdictFixFirst},
+		{"VERDICT: fix first", types.VerdictFixFirst},
+		{"VERDICT: rethink", types.VerdictRethink},
+		{"VERDICT: SHIP", types.VerdictShip},
+		{"**VERDICT: ship**", types.VerdictShip},
+		{"**VERDICT: fix-first**", types.VerdictFixFirst},
+		{"VERDICT: rethink\n\non reflection, not so bad\nVERDICT: ship", types.VerdictShip}, // the last one wins
+		{"no verdict line", types.VerdictUnknown},
+		{"STATUS: done", types.VerdictUnknown},
+		{"", types.VerdictUnknown},
 	} {
 		if got := parseVerdict(c.report); got != c.want {
 			t.Errorf("parseVerdict(%q) = %q, want %q", c.report, got, c.want)
@@ -167,7 +171,7 @@ func reviewAuthor(t *testing.T, repo string, files ...string) *run.Record {
 		worktree.Clean(&run.Record{Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch}, false)
 	})
 	return &run.Record{
-		ID: "0101-010101-task", Mode: "write", Worker: "mistral",
+		ID: "0101-010101-task", Mode: types.ModeWrite, Worker: "mistral",
 		Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch,
 		Start: start, Commit: commit,
 		Files: files,
@@ -251,16 +255,16 @@ func TestReviewErrors(t *testing.T) {
 		{Name: "claude", CLI: "claude"},
 	}}
 	// not a write run
-	if _, _, err := runReview(cfg, &run.Record{ID: "x", Mode: "explore"}, ""); err == nil || !strings.Contains(err.Error(), "only a write run") {
+	if _, _, err := runReview(cfg, &run.Record{ID: "x", Mode: types.ModeExplore}, ""); err == nil || !strings.Contains(err.Error(), "only a write run") {
 		t.Errorf("explore run: %v", err)
 	}
 	// already applied
-	if _, _, err := runReview(cfg, &run.Record{ID: "x", Mode: "write", Applied: 1}, ""); err == nil || !strings.Contains(err.Error(), "applied") {
+	if _, _, err := runReview(cfg, &run.Record{ID: "x", Mode: types.ModeWrite, Applied: 1}, ""); err == nil || !strings.Contains(err.Error(), "applied") {
 		t.Errorf("applied run: %v", err)
 	}
 	// worktree gone
 	gone := filepath.Join(t.TempDir(), "gone")
-	if _, _, err := runReview(cfg, &run.Record{ID: "x", Mode: "write", Worktree: gone}, ""); err == nil || !strings.Contains(err.Error(), "no longer exists") {
+	if _, _, err := runReview(cfg, &run.Record{ID: "x", Mode: types.ModeWrite, Worktree: gone}, ""); err == nil || !strings.Contains(err.Error(), "no longer exists") {
 		t.Errorf("missing worktree: %v", err)
 	}
 	// no changes: the worktree's HEAD is the run's start
@@ -271,7 +275,7 @@ func TestReviewErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer worktree.Clean(&run.Record{Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch}, false)
-	author := &run.Record{ID: "x", Mode: "write", Worker: "mistral", Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch, Start: tree.Start, Title: "t"}
+	author := &run.Record{ID: "x", Mode: types.ModeWrite, Worker: "mistral", Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch, Start: tree.Start, Title: "t"}
 	if _, _, err := runReview(cfg, author, ""); err == nil || !strings.Contains(err.Error(), "no changes") {
 		t.Errorf("no changes: %v", err)
 	}

@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nochinsky/baton/internal/types"
 )
 
 func TestNewID(t *testing.T) {
@@ -94,17 +96,17 @@ func TestClaimIDConcurrent(t *testing.T) {
 
 func TestSaveLoadList(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	if err := Save(&Record{ID: "b-run", Mode: "explore", Status: "done", Created: 123.5, Rounds: 1}); err != nil {
+	if err := Save(&Record{ID: "b-run", Mode: types.ModeExplore, Status: types.StatusDone, Created: 123.5, Rounds: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := Save(&Record{ID: "a-run", Mode: "write", Created: 100.0}); err != nil {
+	if err := Save(&Record{ID: "a-run", Mode: types.ModeWrite, Created: 100.0}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := Load("b-run")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != "done" || got.Rounds != 1 || got.Created != 123.5 {
+	if got.Status != types.StatusDone || got.Rounds != 1 || got.Created != 123.5 {
 		t.Errorf("loaded: %+v", got)
 	}
 	if _, err := Load("nope"); err == nil {
@@ -119,6 +121,91 @@ func TestSaveLoadList(t *testing.T) {
 	}
 }
 
+// TestSaveLoadHitTimeLimit is the round trip of a record that hit the time limit after
+// reporting a status: the status and the limit are two separate fields, and the file
+// writes the new form, not the old "<status>, hit the time limit" text.
+func TestSaveLoadHitTimeLimit(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	if err := Save(&Record{ID: "limit", Mode: types.ModeExplore, Status: types.StatusDone, HitTimeLimit: true, Created: 1}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(RunsDir(), "limit", "result.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"hit_time_limit": true`) || strings.Contains(string(data), "hit the time limit") {
+		t.Errorf("written record is not the new form: %s", data)
+	}
+	got, err := Load("limit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != types.StatusDone || !got.HitTimeLimit {
+		t.Errorf("loaded: status %q hitTimeLimit %v", got.Status, got.HitTimeLimit)
+	}
+}
+
+// TestLoadOldStatusText reads the records an older baton wrote, with the time limit in
+// the status text: "<status>, hit the time limit" becomes that status with HitTimeLimit
+// set, and "timed out" reads as StatusTimedOut.
+func TestLoadOldStatusText(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	for i, c := range []struct {
+		status  string
+		want    types.Status
+		wantHit bool
+	}{
+		{"partial, hit the time limit", types.StatusPartial, true},
+		{"done, hit the time limit", types.StatusDone, true},
+		{"blocked, hit the time limit", types.StatusBlocked, true},
+		{"timed out", types.StatusTimedOut, false},
+		{"done", types.StatusDone, false},
+	} {
+		id := fmt.Sprintf("old-%d", i)
+		dir := filepath.Join(RunsDir(), id)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		data := fmt.Sprintf(`{"id": %q, "mode": "explore", "status": %q}`, id, c.status)
+		if err := os.WriteFile(filepath.Join(dir, "result.json"), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := Load(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != c.want || got.HitTimeLimit != c.wantHit {
+			t.Errorf("status %q: loaded status %q hitTimeLimit %v, want %q %v", c.status, got.Status, got.HitTimeLimit, c.want, c.wantHit)
+		}
+	}
+}
+
+// TestStatusText is the display form list and the printed result use: "<status>, hit
+// the time limit" for a run that reported a status and then hit the limit, the status
+// alone otherwise.
+func TestStatusText(t *testing.T) {
+	for _, c := range []struct {
+		status types.Status
+		hit    bool
+		want   string
+	}{
+		{types.StatusDone, false, "done"},
+		{types.StatusDone, true, "done, hit the time limit"},
+		{types.StatusPartial, false, "partial"},
+		{types.StatusPartial, true, "partial, hit the time limit"},
+		{types.StatusBlocked, true, "blocked, hit the time limit"},
+		{types.StatusFailed, false, "failed"},
+		{types.StatusUnknown, false, "unknown"},
+		{types.StatusTimedOut, false, "timed out"},
+		{types.StatusFailed, true, "failed"}, // the suffix only follows a reported status
+		{"", false, ""},
+	} {
+		if got := StatusText(c.status, c.hit); got != c.want {
+			t.Errorf("StatusText(%q, %v) = %q, want %q", c.status, c.hit, got, c.want)
+		}
+	}
+}
+
 // TestListSortsByCreated is fix 7: ids are MMDD-… and do not sort across a year
 // boundary, so the list is ordered by Created (then id), not by id. Here the id order
 // and the creation order disagree on purpose.
@@ -126,10 +213,10 @@ func TestListSortsByCreated(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	// "1231-…" (Dec 31) was created before "0101-…" (Jan 1 of the next year), but the
 	// id strings sort the other way
-	if err := Save(&Record{ID: "0101-000000-z", Mode: "explore", Created: 200}); err != nil {
+	if err := Save(&Record{ID: "0101-000000-z", Mode: types.ModeExplore, Created: 200}); err != nil {
 		t.Fatal(err)
 	}
-	if err := Save(&Record{ID: "1231-235959-a", Mode: "explore", Created: 100}); err != nil {
+	if err := Save(&Record{ID: "1231-235959-a", Mode: types.ModeExplore, Created: 100}); err != nil {
 		t.Fatal(err)
 	}
 	list := List()
@@ -152,10 +239,10 @@ func TestPrune(t *testing.T) {
 		t.Fatal(err)
 	}
 	// an old finished explore run → pruned; a recent one → kept
-	if err := Save(&Record{ID: "old", Mode: "explore", Created: oldSecs}); err != nil {
+	if err := Save(&Record{ID: "old", Mode: types.ModeExplore, Created: oldSecs}); err != nil {
 		t.Fatal(err)
 	}
-	if err := Save(&Record{ID: "new", Mode: "explore", Created: float64(time.Now().Unix())}); err != nil {
+	if err := Save(&Record{ID: "new", Mode: types.ModeExplore, Created: float64(time.Now().Unix())}); err != nil {
 		t.Fatal(err)
 	}
 	// an old write run whose worktree still exists → kept; one whose worktree is gone → pruned
@@ -163,10 +250,10 @@ func TestPrune(t *testing.T) {
 	if err := os.MkdirAll(wt, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := Save(&Record{ID: "oldwrite", Mode: "write", Created: oldSecs, Worktree: wt}); err != nil {
+	if err := Save(&Record{ID: "oldwrite", Mode: types.ModeWrite, Created: oldSecs, Worktree: wt}); err != nil {
 		t.Fatal(err)
 	}
-	if err := Save(&Record{ID: "oldgone", Mode: "write", Created: oldSecs, Worktree: filepath.Join(state, "gone")}); err != nil {
+	if err := Save(&Record{ID: "oldgone", Mode: types.ModeWrite, Created: oldSecs, Worktree: filepath.Join(state, "gone")}); err != nil {
 		t.Fatal(err)
 	}
 	Prune()

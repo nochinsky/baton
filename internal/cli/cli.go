@@ -25,6 +25,7 @@ import (
 	"github.com/nochinsky/baton/internal/config"
 	"github.com/nochinsky/baton/internal/run"
 	"github.com/nochinsky/baton/internal/sandbox"
+	"github.com/nochinsky/baton/internal/types"
 	"github.com/nochinsky/baton/internal/version"
 )
 
@@ -229,11 +230,13 @@ func findWorker(cfg config.Config, name string) (config.Worker, error) {
 func now() float64 { return float64(time.Now().UnixNano()) / 1e9 }
 
 // reportPrint is how much of the report each mode prints before truncating.
-var reportPrint = map[string]int{"explore": 24000, "write": 8000, "review": 24000}
+var reportPrint = map[types.Mode]int{types.ModeExplore: 24000, types.ModeWrite: 8000, types.ModeReview: 24000}
 
 // printResult prints the run's result as JSON, then the report, as vibe-task's
 // print_result did. The fields print_result didn't print are cleared on a copy of the
-// record; omitempty leaves out everything else that is unset.
+// record; omitempty leaves out everything else that is unset. The status prints as
+// list shows it: "<status>, hit the time limit" for a run that hit the limit after
+// reporting a status.
 func printResult(res *run.Record, report string) {
 	v := *res
 	v.Dir = ""
@@ -243,6 +246,10 @@ func printResult(res *run.Record, report string) {
 	v.Rounds = 0
 	v.Created = 0
 	v.Exit = 0
+	if v.HitTimeLimit {
+		v.Status = types.Status(run.StatusText(v.Status, true))
+		v.HitTimeLimit = false
+	}
 	data, err := json.MarshalIndent(v, "", " ")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "baton: could not print the result: %v\n", err)

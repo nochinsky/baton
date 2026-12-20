@@ -11,6 +11,7 @@ import (
 	"github.com/nochinsky/baton/internal/adapter"
 	"github.com/nochinsky/baton/internal/config"
 	"github.com/nochinsky/baton/internal/run"
+	"github.com/nochinsky/baton/internal/types"
 	"github.com/nochinsky/baton/internal/worktree"
 )
 
@@ -39,21 +40,20 @@ var maxInlineDiff = 150000
 
 // verdictRE matches a report's VERDICT line, as the review preamble asks for: VERDICT:
 // ship, VERDICT: fix-first (or fix first) or VERDICT: rethink, case-insensitive,
-// optionally in bold markers, like the adapters' STATUS regexp.
-var verdictRE = regexp.MustCompile(`(?im)^\s*\**VERDICT:?\**:?\s*\**\s*(ship|fix-first|fix first|rethink)`)
+// optionally in bold markers, like the adapters' STATUS regexp. The value must be
+// whole: only whitespace and bold markers may follow it before the end of the line, so
+// "VERDICT: shipit" does not parse as ship.
+var verdictRE = regexp.MustCompile(`(?im)^\s*\**VERDICT:?\**:?\s*\**\s*(ship|fix-first|fix first|rethink)\s*\**\s*$`)
 
 // parseVerdict returns the verdict named in the report's last VERDICT line, normalized
-// to ship, fix-first or rethink; "unknown" when there is none.
-func parseVerdict(report string) string {
+// to ship, fix-first or rethink; VerdictUnknown when there is none.
+func parseVerdict(report string) types.Verdict {
 	m := verdictRE.FindAllStringSubmatch(report, -1)
 	if len(m) == 0 {
-		return "unknown"
+		return types.VerdictUnknown
 	}
-	v := strings.ToLower(m[len(m)-1][1])
-	if v == "fix first" {
-		v = "fix-first"
-	}
-	return v
+	// "fix first" and "fix-first" both name the fix-first verdict.
+	return types.Verdict(strings.ReplaceAll(strings.ToLower(m[len(m)-1][1]), " ", "-"))
 }
 
 // pickReviewer chooses the review's worker. --by wins (naming the author's own worker is
@@ -142,7 +142,7 @@ func buildReviewPrompt(author *run.Record, task string) (string, error) {
 // returns the review's record and report.
 func runReview(cfg config.Config, author *run.Record, by string) (*run.Record, string, error) {
 	switch {
-	case author.Mode != "write":
+	case author.Mode != types.ModeWrite:
 		return nil, "", fmt.Errorf("run %s has mode %s; only a write run can be reviewed", author.ID, author.Mode)
 	case author.Cleaned != "":
 		return nil, "", fmt.Errorf("run %s was cleaned; only a write run whose worktree still exists can be reviewed", author.ID)
@@ -189,7 +189,7 @@ func runReview(cfg config.Config, author *run.Record, by string) (*run.Record, s
 	}
 	res := &run.Record{
 		ID:      id,
-		Mode:    "review",
+		Mode:    types.ModeReview,
 		Worker:  w.Name,
 		Dir:     author.Worktree,
 		Of:      author.ID,
@@ -201,7 +201,7 @@ func runReview(cfg config.Config, author *run.Record, by string) (*run.Record, s
 	report, err := runWorker(runRequest{
 		res: res, worker: w, adapter: ad,
 		prompt: prompt, workdir: author.Worktree,
-		mode: "review",
+		mode: types.ModeReview,
 	})
 	if err != nil {
 		return nil, "", err

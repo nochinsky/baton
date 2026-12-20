@@ -9,6 +9,7 @@ import (
 
 	"github.com/nochinsky/baton/internal/config"
 	"github.com/nochinsky/baton/internal/run"
+	"github.com/nochinsky/baton/internal/types"
 	"github.com/nochinsky/baton/internal/worktree"
 )
 
@@ -48,7 +49,7 @@ func cmdDiff(args []string) error {
 	if err != nil {
 		return err
 	}
-	if res.Mode != "write" {
+	if res.Mode != types.ModeWrite {
 		return fmt.Errorf("only write runs have a diff")
 	}
 	out, err := worktree.Diff(res)
@@ -71,7 +72,7 @@ func cmdApply(args []string) error {
 	if err != nil {
 		return err
 	}
-	if res.Mode != "write" || res.Applied != 0 || res.Cleaned != "" {
+	if res.Mode != types.ModeWrite || res.Applied != 0 || res.Cleaned != "" {
 		return fmt.Errorf("only an unapplied write run with its worktree can be applied")
 	}
 	if err := worktree.Apply(res); err != nil {
@@ -110,7 +111,7 @@ func cmdClean(args []string) error {
 	if err != nil {
 		return err
 	}
-	if res.Mode != "write" {
+	if res.Mode != types.ModeWrite {
 		return fmt.Errorf("only write runs have a worktree")
 	}
 	if err := worktree.Clean(res, *keepBranch); err != nil {
@@ -136,12 +137,12 @@ func cmdList(args []string) error {
 			state = "applied"
 		case res.Cleaned != "":
 			state = "cleaned"
-		case res.Mode == "write":
+		case res.Mode == types.ModeWrite:
 			state = "open"
 		}
-		status := res.Status
-		if res.Mode == "review" && res.Verdict != "" {
-			status = res.Verdict // a review's verdict is what matters, not its status
+		status := run.StatusText(res.Status, res.HitTimeLimit)
+		if res.Mode == types.ModeReview && res.Verdict != "" {
+			status = string(res.Verdict) // a review's verdict is what matters, not its status
 		}
 		if status == "" {
 			status = "?"

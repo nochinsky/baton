@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/nochinsky/baton/internal/types"
 )
 
 func TestOpencodeArgv(t *testing.T) {
@@ -145,7 +147,7 @@ func TestOpencodeOutcomeSuccess(t *testing.T) {
 		opencodeStepB,
 	)
 	oc := (opencode{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "done" || oc.Report != "the report\nSTATUS: done" {
+	if oc.Status != types.StatusDone || oc.Report != "the report\nSTATUS: done" {
 		t.Errorf("status %q report %q", oc.Status, oc.Report)
 	}
 	if oc.Error != "" || oc.Transient {
@@ -167,7 +169,7 @@ func TestOpencodeOutcomeSuccess(t *testing.T) {
 		opencodeStepB,
 	)
 	oc = (opencode{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "unknown" {
+	if oc.Status != types.StatusUnknown {
 		t.Errorf("status %q", oc.Status)
 	}
 	// a message's text parts join with blank lines in first-arrival order, a part sent
@@ -184,7 +186,7 @@ func TestOpencodeOutcomeSuccess(t *testing.T) {
 		`{"type":"step_finish","part":{"messageID":"msg_C","type":"step-finish","reason":"tool-calls","cost":0.125,"tokens":{"input":1,"output":1,"reasoning":0,"cache":{"read":0,"write":0}}}}`,
 	)
 	oc = (opencode{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "partial" || oc.Report != "the report\n\nSTATUS: partial" {
+	if oc.Status != types.StatusPartial || oc.Report != "the report\n\nSTATUS: partial" {
 		t.Errorf("status %q report %q", oc.Status, oc.Report)
 	}
 	// the usage still sums over all three steps, and the stop reason is the last one's
@@ -213,7 +215,7 @@ func TestOpencodeOutcomeFailed(t *testing.T) {
 		`{"type":"error","error":{"message":"stream disconnected"}}`,
 	)
 	oc := (opencode{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "failed" || oc.Transient {
+	if oc.Status != types.StatusFailed || oc.Transient {
 		t.Errorf("status %q transient %v", oc.Status, oc.Transient)
 	}
 	for _, want := range []string{"stream disconnected", "l2 | l3 | l4 | l5 | l6"} {
@@ -224,7 +226,7 @@ func TestOpencodeOutcomeFailed(t *testing.T) {
 	// the message can sit in error.data.message
 	out = opencodeLines(`{"type":"error","error":{"name":"APIError","data":{"message":"provider exploded"}}}`)
 	oc = (opencode{}).ParseOutcome(1, out, dir, stderr)
-	if oc.Status != "failed" || !strings.Contains(oc.Error, "provider exploded") {
+	if oc.Status != types.StatusFailed || !strings.Contains(oc.Error, "provider exploded") {
 		t.Errorf("status %q error %q", oc.Status, oc.Error)
 	}
 	// a plain string error is its own message
@@ -244,7 +246,7 @@ func TestOpencodeOutcomeFailed(t *testing.T) {
 		`{"type":"text","part":{"messageID":"msg_B","type":"text","text":"r\nSTATUS: done"}}`,
 	)
 	oc = (opencode{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "failed" {
+	if oc.Status != types.StatusFailed {
 		t.Errorf("status %q", oc.Status)
 	}
 	if oc.Usage != nil {
@@ -256,12 +258,12 @@ func TestOpencodeOutcomeFailed(t *testing.T) {
 		opencodeStepB,
 	)
 	oc = (opencode{}).ParseOutcome(1, out, dir, stderr)
-	if oc.Status != "failed" {
+	if oc.Status != types.StatusFailed {
 		t.Errorf("status %q", oc.Status)
 	}
 	// not JSON lines at all: no step_finish, so failed; lenient, no crash
 	oc = (opencode{}).ParseOutcome(0, "not json\n", dir, stderr)
-	if oc.Status != "failed" {
+	if oc.Status != types.StatusFailed {
 		t.Errorf("status %q", oc.Status)
 	}
 }
@@ -290,7 +292,7 @@ func TestOpencodeTransient(t *testing.T) {
 	} {
 		out := opencodeLines(`{"type":"error","error":{"message":` + strconv.Quote(tc.msg) + `}}`)
 		oc := (opencode{}).ParseOutcome(1, out, dir, stderr)
-		if oc.Status != "failed" {
+		if oc.Status != types.StatusFailed {
 			t.Errorf("%q: status %q", tc.msg, oc.Status)
 		}
 		if oc.Transient != tc.want {

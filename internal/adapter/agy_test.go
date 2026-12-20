@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/nochinsky/baton/internal/types"
 )
 
 func TestAgyArgv(t *testing.T) {
@@ -128,7 +130,7 @@ func TestAgyOutcomeSuccess(t *testing.T) {
 	}
 	// success with a STATUS line: the report is the response field
 	oc := (agy{}).ParseOutcome(0, agySuccessJSON, dir, stderr)
-	if oc.Status != "done" || oc.Report != "the report\nSTATUS: done" {
+	if oc.Status != types.StatusDone || oc.Report != "the report\nSTATUS: done" {
 		t.Errorf("status %q report %q", oc.Status, oc.Report)
 	}
 	if oc.Error != "" || oc.Transient {
@@ -146,19 +148,19 @@ func TestAgyOutcomeSuccess(t *testing.T) {
 	// success without a STATUS line is unknown
 	out := `{"conversation_id":"conv-1","status":"SUCCESS","response":"just a report","usage":{"input_tokens":1,"output_tokens":2,"thinking_tokens":3,"cache_read_tokens":4}}`
 	oc = (agy{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "unknown" {
+	if oc.Status != types.StatusUnknown {
 		t.Errorf("status %q", oc.Status)
 	}
 	// a finished_reason wins over the lowercased status as the stop reason
 	out = `{"conversation_id":"conv-1","status":"SUCCESS","response":"r\nSTATUS: done","finished_reason":"max_tokens","usage":{"input_tokens":1,"output_tokens":2,"thinking_tokens":3,"cache_read_tokens":4}}`
 	oc = (agy{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "done" || oc.Usage == nil || oc.Usage.StopReason != "max_tokens" {
+	if oc.Status != types.StatusDone || oc.Usage == nil || oc.Usage.StopReason != "max_tokens" {
 		t.Errorf("status %q usage %+v", oc.Status, oc.Usage)
 	}
 	// no usage object: no usage
 	out = `{"conversation_id":"conv-1","status":"SUCCESS","response":"r\nSTATUS: done"}`
 	oc = (agy{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "done" || oc.Usage != nil {
+	if oc.Status != types.StatusDone || oc.Usage != nil {
 		t.Errorf("status %q usage %+v", oc.Status, oc.Usage)
 	}
 }
@@ -182,7 +184,7 @@ func TestAgyOutcomeFailed(t *testing.T) {
 	// stderr lines that don't start with a glog prefix
 	out := `{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out","finished_reason":"error","usage":{"input_tokens":10,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":2}}`
 	oc := (agy{}).ParseOutcome(0, out, dir, stderr)
-	if oc.Status != "failed" || oc.Transient {
+	if oc.Status != types.StatusFailed || oc.Transient {
 		t.Errorf("status %q transient %v", oc.Status, oc.Transient)
 	}
 	if want := "authentication failed or timed out: first real line | second real line"; oc.Error != want {
@@ -207,7 +209,7 @@ func TestAgyOutcomeFailed(t *testing.T) {
 	}
 	// stdout that isn't the JSON object: failed, the error is the stderr tail alone
 	oc = (agy{}).ParseOutcome(0, "not json\n", dir, stderr)
-	if oc.Status != "failed" {
+	if oc.Status != types.StatusFailed {
 		t.Errorf("status %q", oc.Status)
 	}
 	if want := "l3 | l4 | l5 | l6 | l7"; oc.Error != want {
@@ -218,7 +220,7 @@ func TestAgyOutcomeFailed(t *testing.T) {
 	}
 	// a non-zero exit code fails the run even when the JSON says SUCCESS
 	oc = (agy{}).ParseOutcome(1, agySuccessJSON, dir, stderr)
-	if oc.Status != "failed" {
+	if oc.Status != types.StatusFailed {
 		t.Errorf("status %q", oc.Status)
 	}
 	if want := "l3 | l4 | l5 | l6 | l7"; oc.Error != want {
@@ -253,7 +255,7 @@ func TestAgyTransient(t *testing.T) {
 	} {
 		out := `{"conversation_id":"","status":"ERROR","response":"","error":` + strconv.Quote(tc.msg) + `,"finished_reason":"error"}`
 		oc := (agy{}).ParseOutcome(1, out, dir, stderr)
-		if oc.Status != "failed" {
+		if oc.Status != types.StatusFailed {
 			t.Errorf("%q: status %q", tc.msg, oc.Status)
 		}
 		if oc.Transient != tc.want {

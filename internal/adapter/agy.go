@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/nochinsky/baton/internal/types"
 )
 
 // agy is the Google Antigravity CLI adapter (agy -p).
@@ -116,11 +118,11 @@ func (agy) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome {
 		oc.Report = strings.TrimSpace(e.Response)
 	}
 	if failed {
-		oc.Status = "failed"
+		oc.Status = types.StatusFailed
 	} else if s, ok := reportStatus(oc.Report); ok {
 		oc.Status = s
 	} else {
-		oc.Status = "unknown"
+		oc.Status = types.StatusUnknown
 	}
 	if e != nil && e.Usage != nil {
 		in := e.Usage.InputTokens + e.Usage.CacheReadTokens
