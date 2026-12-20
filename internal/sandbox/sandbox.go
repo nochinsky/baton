@@ -86,6 +86,10 @@ func Command(workdir string, rw []string, needs adapter.Needs, argv []string) (f
 
 	full = []string{
 		"bwrap",
+		// A PID namespace of its own: when bwrap dies (baton's time limit), the kernel
+		// kills every process in it, the worker's children and setsid'd daemons too.
+		// Without it they would outlive the run, still writing to the worktree.
+		"--unshare-pid",
 		"--ro-bind", "/", "/",
 		"--dev", "/dev",
 		"--proc", "/proc",

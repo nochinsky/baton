@@ -1,11 +1,15 @@
 package sandbox
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/nochinsky/baton/internal/adapter"
 )
@@ -352,5 +356,60 @@ func TestCommandMounts(t *testing.T) {
 		if (argv[i] == "--ro-bind" || argv[i] == "--bind") && (argv[i+2] == roDst || argv[i+2] == rwDst) && i < lastBind {
 			t.Errorf("mount at %d before the last writable bind at %d:\n%q", i, lastBind, argv)
 		}
+	}
+}
+
+// TestCommandKillsWholeTree runs real bubblewrap: when baton kills bwrap at the time
+// limit, the worker's children (a background job and a setsid'd one) must die with it,
+// even when the worker itself ignores SIGTERM.
+func TestCommandKillsWholeTree(t *testing.T) {
+	if _, err := exec.LookPath("bwrap"); err != nil {
+		t.Skip("bwrap not installed")
+	}
+	if err := exec.Command("bwrap", "--ro-bind", "/", "/", "--unshare-pid", "--", "true").Run(); err != nil {
+		t.Skipf("bwrap can't run here: %v", err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	// a sleep length no other process uses, to find the survivors by
+	marker := fmt.Sprintf("%d.%d", 100000+os.Getpid()%100000, time.Now().UnixNano()%1000)
+	script := fmt.Sprintf(`setsid sleep %[1]s & sleep %[1]s & trap "" TERM; sleep %[1]s`, marker)
+	argv, env, cleanup, err := Command(t.TempDir(), nil, adapter.Needs{}, []string{"sh", "-c", script})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = env
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill()
+	alive := func() int {
+		n := 0
+		entries, _ := os.ReadDir("/proc")
+		for _, e := range entries {
+			b, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+			if err == nil && string(b) == "sleep\x00"+marker+"\x00" {
+				n++
+			}
+		}
+		return n
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for alive() < 3 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := alive(); n < 3 {
+		t.Fatalf("only %d of 3 sleeps started", n)
+	}
+	cmd.Process.Signal(syscall.SIGTERM)
+	cmd.Wait()
+	deadline = time.Now().Add(5 * time.Second)
+	for alive() > 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := alive(); n > 0 {
+		t.Errorf("%d worker processes outlived bwrap", n)
 	}
 }
