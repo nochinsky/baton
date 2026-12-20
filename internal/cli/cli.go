@@ -6,12 +6,13 @@
 //	baton guide setup                how the lead sets baton up (workers, lead, local models)
 //	baton setup
 //	baton explore --task SPEC.md [--to WORKER] [--dir DIR] [--add-dir DIR]... [budget flags]
+//	baton challenge --task PLAN.md [--dir DIR] [--to WORKER] [budget flags]
 //	baton write --task SPEC.md --repo REPO [--to WORKER] [--base REF] [--review] [budget flags]
 //	baton write --continue ID --task MORE.md [budget flags]
 //	baton review ID [--by WORKER]
 //	baton show ID | diff ID | apply ID [--keep] | clean ID [--keep-branch] | list
 //	baton workers
-//	baton doctor
+//	baton doctor [--probe]
 //	baton help
 //
 // Every worker runs in a bubblewrap sandbox; see internal/sandbox. The lead is not
@@ -54,6 +55,8 @@ commands:
   setup                    find the agent CLIs on PATH and write config.toml with one worker per CLI found
   explore --task SPEC.md [--to WORKER] [--dir DIR] [--add-dir DIR]... [budget flags]
       read-only research or triage; prints the worker's report
+  challenge --task PLAN.md [--dir DIR] [--to WORKER] [budget flags]
+      a worker of another vendor pressure-tests a plan; read-only
   write --task SPEC.md --repo REPO [--to WORKER] [--base REF] [--review] [--by WORKER] [budget flags]
       implement in an isolated git worktree + branch baton/<worker>/<id>
   write --continue ID --task MORE.md [--review] [--by WORKER] [budget flags]
@@ -66,7 +69,8 @@ commands:
   clean ID [--keep-branch] remove the worktree (and the branch)
   list                     recent runs
   workers                  one line per worker: name, cli, model, tier, parallel, args
-  doctor                   check the config, git, bwrap and each worker's CLI
+  doctor [--probe]         check the config, git, bwrap and each worker's CLI;
+                           --probe also runs a tiny real task on every worker
   help                     show this usage
 
 budget flags: --id ID --max-turns N --max-tokens N --time-limit SECONDS --model M --thinking L
@@ -139,6 +143,8 @@ func Main(args []string) int {
 		err = cmdGuide(cfg, rest)
 	case "explore":
 		err = cmdExplore(cfg, rest)
+	case "challenge":
+		err = cmdChallenge(cfg, rest)
 	case "write":
 		err = cmdWrite(cfg, rest)
 	case "review":
