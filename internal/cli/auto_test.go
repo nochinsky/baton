@@ -607,3 +607,39 @@ func TestReviewSkipsCoolingEndToEnd(t *testing.T) {
 		t.Errorf("review worker: %v, want local (claude is cooling)", reviewWorker)
 	}
 }
+
+// TestAutoRechecksCooldownAfterWait: a worker that starts cooling down while auto waits
+// for its slot (the run holding the slot came back spent) is not started; auto picks
+// again and moves down a tier.
+func TestAutoRechecksCooldownAfterWait(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	defer run.SetSlotTiming(20*time.Millisecond, 10*time.Second)()
+	cfg := config.Config{Workers: []config.Worker{
+		{Name: "free1", CLI: "vibe", Tier: "free", Parallel: 1},
+		{Name: "cheap1", CLI: "vibe", Tier: "cheap", Parallel: 1},
+	}}
+	held, err := run.TrySlot("free1", 1)
+	if err != nil || held == nil {
+		t.Fatalf("hold free1: %v %v", held, err)
+	}
+	type pick struct {
+		w    config.Worker
+		slot *run.Slot
+		err  error
+	}
+	done := make(chan pick, 1)
+	go func() {
+		w, slot, err := routeAuto(cfg, "", nil)
+		done <- pick{w, slot, err}
+	}()
+	time.Sleep(100 * time.Millisecond) // auto is now waiting on free1's slot
+	if err := run.SetCooldown("free1", types.SpentQuota, float64(time.Now().Add(time.Hour).Unix())); err != nil {
+		t.Fatal(err)
+	}
+	held.Release()
+	p := <-done
+	if p.err != nil || p.w.Name != "cheap1" || p.slot == nil {
+		t.Fatalf("got %v, %v, %v; want cheap1", p.w.Name, p.slot, p.err)
+	}
+	p.slot.Release()
+}

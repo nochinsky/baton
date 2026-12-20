@@ -74,6 +74,13 @@ func routeAuto(cfg config.Config, dir string, exclude map[string]bool) (config.W
 			return config.Worker{}, nil, err
 		}
 		w := tierWorkers[i]
+		if _, _, ok := run.Cooldown(w.Name); ok {
+			// It started cooling down while we waited for its slot (the run that held
+			// the slot came back spent): pick again rather than start it on a spent
+			// account. Each round finds one more worker cooling, so this ends.
+			slot.Release()
+			return routeAuto(cfg, dir, exclude)
+		}
 		fmt.Fprintf(os.Stderr, "baton: auto picked %s (tier %s)\n", w.Name, tier)
 		return w, slot, nil
 	}
