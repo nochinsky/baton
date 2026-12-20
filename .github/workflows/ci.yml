@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Formatted
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      # No worker CLI and no bubblewrap on the runner: the tests use fake workers, and
+      # the one test that needs real bubblewrap skips itself.
+      - name: Unit tests
+        run: go test -race ./...
+      - name: Build and run the command
+        run: |
+          CGO_ENABLED=0 go build -trimpath -o baton .
+          ./baton --version
+          ./baton help

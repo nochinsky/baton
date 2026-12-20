@@ -1,29 +1,41 @@
 # baton
 
-Hand work from one coding agent to others. A coordinating agent (Claude Code, say) gives a
-task to a worker CLI (Mistral Vibe, a local model, another vendor's agent): a read-only
-question, or a change made in its own git worktree for the coordinator to review and apply.
-Every worker runs in a bubblewrap sandbox.
+Use all your coding agents as one team. You talk to one agent CLI, the lead (Claude Code,
+Codex, Vibe, opencode or Antigravity: whichever you like), and it hands work to the others:
+read-only questions, changes made in their own git worktree, and reviews by another vendor's
+model. Every worker runs in a bubblewrap sandbox. baton never calls a model itself; it runs
+the agent CLIs you already have, signed in the way they already are, so the subscriptions
+(and local models) you already pay for share the work.
 
 Early work in progress: see [docs/design.md](docs/design.md) for where it's going.
 
 ```sh
-baton                                                  # start your lead agent (lead = in the config)
-baton --as codex                                       # ...or another one, for this session
+baton                       # start your lead agent, interactive, in this terminal
+baton --as codex            # ...or another one, for this session
 ```
 
-The lead is your usual agent CLI, in your terminal as always, told how to hand work to the
-others. It (or you) runs:
+The lead is your usual agent CLI, as always, told how to hand work to the others. It (or you)
+runs:
 
 ```sh
 baton explore --task QUESTION.md --dir ~/src/app       # read-only; prints the report
 baton write --task SPEC.md --repo ~/src/app            # edits in a worktree + branch
+baton write --task SPEC.md --repo ~/src/app --review   # ...and a cross-review right after
 baton diff ID                                          # review it
 baton review ID                                        # a second worker reviews the diff
 baton apply ID                                         # into your working copy, uncommitted
+baton list / show ID / workers / doctor
 ```
 
-Linux only. Needs `git` and `bwrap` (bubblewrap), plus the worker CLIs you use.
+## Install
+
+Linux only. Needs `git` and `bwrap` (bubblewrap), plus the agent CLIs you use, each signed in.
+
+```sh
+go install github.com/nochinsky/baton@latest
+baton setup     # writes a config with one worker per agent CLI on your PATH
+baton doctor    # checks it
+```
 
 ## Workers
 
