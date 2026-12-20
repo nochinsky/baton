@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -84,6 +85,26 @@ cli = "vibe"
 	w = cfg.Workers[1]
 	if w.Tier != "cheap" || w.Parallel != 1 {
 		t.Errorf("worker 2 defaults: %+v", w)
+	}
+}
+
+// TestUnknownKeys is fix 10: a key the config struct has no field for is a typo
+// (paralle = 3), and Load fails instead of silently falling back to the default.
+func TestUnknownKeys(t *testing.T) {
+	writeConfig(t, "[[worker]]\nname = \"a\"\ncli = \"vibe\"\nparalle = 3\n")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "unknown key(s) in config.toml") {
+		t.Errorf("typo'd key: %v", err)
+	}
+	// a key outside any worker is an error too
+	writeConfig(t, "title = \"x\"\n[[worker]]\nname = \"a\"\ncli = \"vibe\"\n")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "unknown key(s) in config.toml") {
+		t.Errorf("top-level key: %v", err)
+	}
+	// a valid config still loads
+	writeConfig(t, "[[worker]]\nname = \"a\"\ncli = \"vibe\"\nparallel = 2\n")
+	cfg, err := Load()
+	if err != nil || len(cfg.Workers) != 1 || cfg.Workers[0].Parallel != 2 {
+		t.Errorf("valid config: %v %v", cfg, err)
 	}
 }
 

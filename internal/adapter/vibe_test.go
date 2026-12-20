@@ -200,6 +200,9 @@ func TestSandboxNeeds(t *testing.T) {
 	if env := (vibe{}).SandboxEnv(); env["VIBE_SESSION_LOGGING__ENABLED"] != "false" {
 		t.Errorf("env: %v", env)
 	}
+	if !(vibe{}).SandboxBus() {
+		t.Error("vibe needs the session bus: its Mistral sign-in is in the keyring")
+	}
 	if (vibe{}).Name() != "vibe" {
 		t.Errorf("name: %q", (vibe{}).Name())
 	}

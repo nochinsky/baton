@@ -79,7 +79,14 @@ func cmdApply(args []string) error {
 	}
 	res.Applied = now()
 	if !*keep {
-		worktree.Clean(res, false)
+		if err := worktree.Clean(res, false); err != nil {
+			// The diff is already applied: say so, and leave the record applied but not
+			// cleaned, so `baton clean` can finish the job.
+			if serr := run.Save(res); serr != nil {
+				return serr
+			}
+			return fmt.Errorf("applied the diff to %s, but the cleanup failed: %v (the run stays applied, not cleaned; retry with `baton clean %s`)", res.Repo, err, res.ID)
+		}
 	}
 	if err := run.Save(res); err != nil {
 		return err
@@ -106,7 +113,9 @@ func cmdClean(args []string) error {
 	if res.Mode != "write" {
 		return fmt.Errorf("only write runs have a worktree")
 	}
-	worktree.Clean(res, *keepBranch)
+	if err := worktree.Clean(res, *keepBranch); err != nil {
+		return err
+	}
 	if err := run.Save(res); err != nil {
 		return err
 	}

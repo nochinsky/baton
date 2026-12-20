@@ -21,7 +21,13 @@ func containsSubslice(argv []string, sub ...string) bool {
 func TestCommand(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv("XDG_RUNTIME_DIR", "/tmp/xdg-run")
+	runDir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
+	// the session bus socket exists, and the adapter wants it
+	busSock := filepath.Join(runDir, "bus")
+	if err := os.WriteFile(busSock, []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("MY_TOKEN", "secret")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "abc")
 	t.Setenv("SSH_AUTH_SOCK", "/tmp/agent")
@@ -48,6 +54,7 @@ func TestCommand(t *testing.T) {
 		[]string{rw},
 		[]string{extra, creds, missing},
 		map[string]string{"VIBE_SESSION_LOGGING__ENABLED": "false"},
+		true, // the adapter wants the session bus, and the socket exists
 		[]string{"vibe", "--prompt-file", "p"},
 	)
 	if err != nil {
@@ -63,8 +70,8 @@ func TestCommand(t *testing.T) {
 		{"--ro-bind", "/", "/"},
 		{"--dev", "/dev"},
 		{"--proc", "/proc"},
-		{"--tmpfs", "/tmp/xdg-run"},
-		{"--bind", "/tmp/xdg-run/bus", "/tmp/xdg-run/bus"},
+		{"--tmpfs", runDir},
+		{"--bind", busSock, busSock},
 		{"--chdir", workdir},
 		{"--die-with-parent", "--", "vibe", "--prompt-file", "p"},
 	} {
@@ -102,7 +109,7 @@ func TestCommand(t *testing.T) {
 	if containsSubslice(argv, "--ro-bind", "/dev/null", creds) {
 		t.Errorf("adapter file masked by the hidden list:\n%q", argv)
 	}
-	if _, _, _, err := Command(workdir, []string{missing}, nil, nil, []string{"vibe"}); err == nil {
+	if _, _, _, err := Command(workdir, []string{missing}, nil, nil, false, []string{"vibe"}); err == nil {
 		t.Errorf("missing run rw path: expected an error")
 	}
 
@@ -186,5 +193,89 @@ func TestDropped(t *testing.T) {
 		if got := dropped(name); got != want {
 			t.Errorf("dropped(%q) = %v, want %v", name, got, want)
 		}
+	}
+}
+
+// TestCommandBus is fixes 2 and 3: the session bus is bound only when the adapter asked
+// for it AND the socket exists; the run dir is a tmpfs either way (binding a missing
+// socket would fail bwrap on a bus-less machine).
+func TestCommandBus(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	workdir := t.TempDir()
+	for _, tc := range []struct {
+		name string
+		bus  bool // the adapter wants the bus
+		sock bool // the socket exists
+		want bool // the bind is emitted
+	}{
+		{"wanted and exists", true, true, true},
+		{"wanted but missing", true, false, false},
+		{"not wanted though it exists", false, true, false},
+		{"not wanted and missing", false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runDir := t.TempDir()
+			t.Setenv("XDG_RUNTIME_DIR", runDir)
+			busSock := filepath.Join(runDir, "bus")
+			if tc.sock {
+				if err := os.WriteFile(busSock, []byte(""), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			argv, _, cleanup, err := Command(workdir, nil, nil, nil, tc.bus, []string{"vibe"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			if !containsSubslice(argv, "--tmpfs", runDir) {
+				t.Errorf("no tmpfs of the run dir: %q", argv)
+			}
+			if got := containsSubslice(argv, "--bind", busSock, busSock); got != tc.want {
+				t.Errorf("bus bind present = %v, want %v: %q", got, tc.want, argv)
+			}
+		})
+	}
+}
+
+// TestCommandGitFileRoBind is fix 1's sandbox half: a regular .git file inside a
+// writable path is bound read-only right after the writable bind, so the worker can
+// neither rewrite it nor replace it to point host git at a gitdir it controls.
+func TestCommandGitFileRoBind(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	rw := t.TempDir()
+	gitFile := filepath.Join(rw, ".git")
+	if err := os.WriteFile(gitFile, []byte("gitdir: /elsewhere\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	argv, _, cleanup, err := Command(rw, []string{rw}, nil, nil, false, []string{"vibe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	bound := false
+	for i := 0; i+2 < len(argv); i++ {
+		if argv[i] == "--bind" && argv[i+1] == rw && argv[i+2] == rw {
+			bound = true
+			if i+5 >= len(argv) || argv[i+3] != "--ro-bind" || argv[i+4] != gitFile || argv[i+5] != gitFile {
+				t.Errorf("no ro-bind of the .git file right after the writable bind: %q", argv)
+			}
+		}
+	}
+	if !bound {
+		t.Errorf("no writable bind of %s: %q", rw, argv)
+	}
+	// a .git that is a directory (a main checkout, not a linked worktree) is not bound
+	rw2 := t.TempDir()
+	if err := os.Mkdir(filepath.Join(rw2, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	argv2, _, cleanup2, err := Command(rw2, []string{rw2}, nil, nil, false, []string{"vibe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup2()
+	if containsSubslice(argv2, "--ro-bind", filepath.Join(rw2, ".git"), filepath.Join(rw2, ".git")) {
+		t.Errorf("a .git directory was bound read-only: %q", argv2)
 	}
 }

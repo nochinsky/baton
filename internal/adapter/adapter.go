@@ -59,6 +59,10 @@ type Adapter interface {
 	SandboxRW() ([]string, error)
 	// SandboxEnv returns extra environment to set for the CLI inside the sandbox.
 	SandboxEnv() map[string]string
+	// SandboxBus reports whether the CLI needs the session D-Bus inside the sandbox.
+	// The bus reaches the unlocked keyring (org.freedesktop.secrets), so only a CLI
+	// that needs it gets it: vibe's Mistral sign-in lives in the keyring.
+	SandboxBus() bool
 	// ParseOutcome reads the exit code, stdout, export dir and stderr log into an
 	// Outcome.
 	ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome

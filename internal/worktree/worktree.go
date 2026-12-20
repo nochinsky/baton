@@ -21,6 +21,13 @@ import (
 // gitID is the identity baton commits with.
 var gitID = []string{"-c", "user.name=baton", "-c", "user.email=baton@localhost", "-c", "commit.gpgsign=false"}
 
+// gitSafety are the -c options every git run gets. A worktree's gitdir is writable by
+// the worker (its .git file lives inside the worktree), so hooks and fsmonitor must
+// never come from it: host git would run a rewritten gitdir's post-commit hook or
+// fsmonitor. Defence in depth — the sandbox also binds the .git file read-only, and the
+// commands that run git in a worktree check the file first (checkGitDir).
+var gitSafety = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}
+
 // depDirs are linked from the main checkout into the worktree when gitignored.
 var depDirs = []string{"node_modules", ".venv", "venv"}
 
@@ -33,7 +40,9 @@ type gitResult struct {
 }
 
 func runGit(dir string, args ...string) gitResult {
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	argv := append([]string{"-C", dir}, gitSafety...)
+	argv = append(argv, args...)
+	cmd := exec.Command("git", argv...)
 	var out, errBuf bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errBuf
@@ -67,7 +76,9 @@ func gitOut(dir string, args ...string) ([]byte, error) {
 // gitApply runs git -C dir apply --binary --whitespace=nowarn with patch on stdin; the
 // error is git's stderr.
 func gitApply(dir string, patch []byte) error {
-	cmd := exec.Command("git", "-C", dir, "apply", "--binary", "--whitespace=nowarn")
+	argv := append([]string{"-C", dir}, gitSafety...)
+	argv = append(argv, "apply", "--binary", "--whitespace=nowarn")
+	cmd := exec.Command("git", argv...)
 	cmd.Stdin = bytes.NewReader(patch)
 	var out, errBuf bytes.Buffer
 	cmd.Stdout = &out
@@ -78,6 +89,60 @@ func gitApply(dir string, patch []byte) error {
 			return fmt.Errorf("%s", strings.TrimSpace(errBuf.String()))
 		}
 		return err
+	}
+	return nil
+}
+
+// checkGitDir refuses to run git in a worktree whose .git file was changed. A worker
+// could repoint the file at a gitdir it controls, and host git would then run that
+// gitdir's hooks or fsmonitor. The file must still be the regular file `git worktree
+// add` wrote, whose gitdir is <the repo's git common dir>/worktrees/<name>.
+func checkGitDir(repo, wt string) error {
+	changed := errors.New("the worktree's .git was changed; not running git in it")
+	gitFile := filepath.Join(wt, ".git")
+	info, err := os.Lstat(gitFile)
+	if err != nil || !info.Mode().IsRegular() {
+		return changed
+	}
+	data, err := os.ReadFile(gitFile)
+	if err != nil {
+		return changed
+	}
+	content := strings.TrimSpace(string(data))
+	if !strings.HasPrefix(content, "gitdir: ") {
+		return changed
+	}
+	dir := strings.TrimSpace(content[len("gitdir: "):])
+	if dir == "" {
+		return changed
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(wt, dir)
+	}
+	out, err := gitOut(repo, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return err
+	}
+	common := strings.TrimSpace(string(out))
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(repo, common)
+	}
+	commonAbs, err1 := filepath.Abs(common)
+	dirAbs, err2 := filepath.Abs(dir)
+	if err1 != nil || err2 != nil {
+		return changed
+	}
+	// Resolve symlinks on both sides so a symlinked repo or state dir still compares.
+	if r, err := filepath.EvalSymlinks(commonAbs); err == nil {
+		commonAbs = r
+	}
+	if r, err := filepath.EvalSymlinks(dirAbs); err == nil {
+		dirAbs = r
+	}
+	// `git worktree add` always points the file at <common dir>/worktrees/<name>.
+	rel, err := filepath.Rel(filepath.Join(commonAbs, "worktrees"), dirAbs)
+	if err != nil || rel == "." || strings.Contains(rel, string(filepath.Separator)) || strings.HasPrefix(rel, "..") {
+		return changed
 	}
 	return nil
 }
@@ -122,7 +187,8 @@ func worktreesDir() string { return filepath.Join(config.StateDir(), "worktrees"
 
 // Create adds the worktree and branch baton/<worker>/<id> for a run. With base empty it
 // starts from HEAD plus a snapshot of the repo's uncommitted changes; with a base ref it
-// starts from that ref alone.
+// starts from that ref alone. When anything after the `worktree add` fails, the worktree
+// and branch are removed again before the error is returned.
 func Create(repo, id, worker, base string) (*Tree, error) {
 	ref := base
 	if ref == "" {
@@ -141,21 +207,32 @@ func Create(repo, id, worker, base string) (*Tree, error) {
 	if _, err := gitOut(repo, "worktree", "add", "-q", "-b", branch, wt, baseSHA); err != nil {
 		return nil, err
 	}
+	undo := func() {
+		runGit(repo, "worktree", "remove", "--force", wt)
+		runGit(repo, "worktree", "prune")
+		runGit(repo, "branch", "-q", "-D", branch)
+	}
 	t := &Tree{Repo: repo, Worktree: wt, Branch: branch, Base: baseSHA, Start: baseSHA, Linked: []string{}}
 	if base == "" {
-		start, err := Snapshot(repo, wt)
+		start, err := snapshotFn(repo, wt)
 		if err != nil {
+			undo()
 			return nil, err
 		}
 		t.Start = start
 	}
 	linked, err := LinkDeps(repo, wt)
 	if err != nil {
+		undo()
 		return nil, err
 	}
 	t.Linked = linked
 	return t, nil
 }
+
+// snapshotFn is Snapshot, as a variable so a test can make it fail: Create must then
+// leave no worktree or branch behind.
+var snapshotFn = Snapshot
 
 // Snapshot copies the repo's uncommitted state (tracked edits + untracked files) into
 // the worktree and commits it; it returns the worktree's new HEAD.
@@ -178,16 +255,37 @@ func Snapshot(repo, wt string) (string, error) {
 			continue
 		}
 		src := filepath.Join(repo, rel)
-		info, err := os.Stat(src)
-		if err != nil || !info.Mode().IsRegular() {
+		info, err := os.Lstat(src)
+		if err != nil {
 			continue
 		}
 		dst := filepath.Join(wt, rel)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return "", err
-		}
-		if err := copyFile(src, dst, info.Mode()); err != nil {
-			return "", err
+		switch {
+		case info.Mode().IsRegular():
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				return "", err
+			}
+			if err := copyFile(src, dst, info.Mode()); err != nil {
+				return "", err
+			}
+		case info.Mode()&os.ModeSymlink != 0:
+			// Recreate the symlink as a symlink with the same target: following it
+			// would copy the target's content into the worker-readable worktree,
+			// leaking a file from outside the repo.
+			target, err := os.Readlink(src)
+			if err != nil {
+				return "", err
+			}
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				return "", err
+			}
+			os.Remove(dst) // replace a tracked file at the same path, as copyFile overwrites
+			if err := os.Symlink(target, dst); err != nil {
+				return "", err
+			}
+		default:
+			// Anything else (a fifo, socket, device, directory) is skipped.
+			continue
 		}
 	}
 	if _, err := gitOut(wt, "add", "-A"); err != nil {
@@ -257,6 +355,9 @@ var leftovers = []string{"__pycache__", "*.pyc", ".pytest_cache", ".mypy_cache",
 // and commits them as "<worker>: <title>" (+ " (round N)"), then records commit, files
 // and diffstat in res. No changes is not an error.
 func CommitEdits(res *run.Record, worker string) error {
+	if err := checkGitDir(res.Repo, res.Worktree); err != nil {
+		return err
+	}
 	wt := res.Worktree
 	add := []string{"add", "-A", "--", "."}
 	for _, l := range leftovers {
@@ -308,6 +409,9 @@ func CommitEdits(res *run.Record, worker string) error {
 
 // Diff returns the run's full diff, start..commit.
 func Diff(res *run.Record) ([]byte, error) {
+	if err := checkGitDir(res.Repo, res.Worktree); err != nil {
+		return nil, err
+	}
 	return gitOut(res.Worktree, "diff", res.Start, res.Commit)
 }
 
@@ -316,6 +420,9 @@ func Diff(res *run.Record) ([]byte, error) {
 // the whole diff. Paths are literal: --literal-pathspecs keeps glob characters and
 // pathspec magic in a file name from matching other files.
 func DiffPaths(res *run.Record, paths []string) ([]byte, error) {
+	if err := checkGitDir(res.Repo, res.Worktree); err != nil {
+		return nil, err
+	}
 	if len(paths) == 0 {
 		return nil, nil
 	}
@@ -327,6 +434,9 @@ func DiffPaths(res *run.Record, paths []string) ([]byte, error) {
 // first commits any edits made in the worktree since the run. When the diff doesn't
 // apply cleanly nothing is changed.
 func Apply(res *run.Record) error {
+	if err := checkGitDir(res.Repo, res.Worktree); err != nil {
+		return err
+	}
 	if err := CommitEdits(res, res.Worker); err != nil {
 		return err
 	}
@@ -345,20 +455,36 @@ func Apply(res *run.Record) error {
 }
 
 // Clean removes the run's worktree (and the branch, unless keepBranch) and marks the
-// record cleaned.
-func Clean(res *run.Record, keepBranch bool) {
+// record cleaned. It returns an error when the worktree could not be removed and is
+// still there, or the branch could not be deleted and still exists; Cleaned is set only
+// on success.
+func Clean(res *run.Record, keepBranch bool) error {
 	repo := res.Repo
 	wt := res.Worktree
 	if _, err := os.Stat(wt); err == nil {
-		runGit(repo, "worktree", "remove", "--force", wt)
+		if _, err := gitOut(repo, "worktree", "remove", "--force", wt); err != nil {
+			if _, stillThere := os.Stat(wt); stillThere == nil {
+				return fmt.Errorf("could not remove the worktree %s: %v", wt, err)
+			}
+			// The worktree is gone anyway (removed by hand): the prune below drops the
+			// stale registration, so this is not an error.
+		}
 	}
 	runGit(repo, "worktree", "prune")
 	if !keepBranch {
-		runGit(repo, "branch", "-q", "-D", res.Branch)
+		if _, err := gitOut(repo, "branch", "-q", "-D", res.Branch); err != nil {
+			// Deleting a branch that is already gone fails; that is only an error when
+			// the branch still exists.
+			r := runGit(repo, "show-ref", "--verify", "-q", "refs/heads/"+res.Branch)
+			if r.err != nil || r.code == 0 {
+				return fmt.Errorf("could not delete the branch %s: %v", res.Branch, err)
+			}
+		}
 	}
 	if keepBranch {
 		res.Cleaned = "worktree"
 	} else {
 		res.Cleaned = "worktree and branch"
 	}
+	return nil
 }

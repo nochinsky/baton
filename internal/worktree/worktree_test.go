@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -202,6 +203,7 @@ func TestCreateSnapshotCommitApplyClean(t *testing.T) {
 }
 
 func TestDiffPaths(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	repo := newRepo(t)
 	start := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\n"), 0o644); err != nil {
@@ -211,10 +213,20 @@ func TestDiffPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	commitAll(t, repo, "change")
+	commit := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	// the record's worktree is a genuine linked worktree, as `baton write` creates it:
+	// the diff commands validate the worktree's .git file, and the main checkout's .git
+	// is a directory, which the validation refuses
+	tree, err := Create(repo, "0101-010101-diffpaths", "mistral", commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer Clean(&run.Record{Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch}, false)
 	res := &run.Record{
-		Worktree: repo,
+		Repo:     repo,
+		Worktree: tree.Worktree,
 		Start:    start,
-		Commit:   strings.TrimSpace(git(t, repo, "rev-parse", "HEAD")),
+		Commit:   commit,
 	}
 	// a subset of the changed files
 	patch, err := DiffPaths(res, []string{"a.txt"})
@@ -248,6 +260,39 @@ func TestCreateFromBaseSkipsSnapshot(t *testing.T) {
 	Clean(&run.Record{Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch}, false)
 }
 
+func TestProbeGitBehaviors(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	repo := newRepo(t)
+	tree, err := Create(repo, "0101-010101-probe", "mistral", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(tree.Worktree, ".git"))
+	t.Logf("wt .git content: %q", string(data))
+	t.Logf("common-dir: %q", strings.TrimSpace(git(t, repo, "rev-parse", "--git-common-dir")))
+	t.Logf("common-dir abs: %q", strings.TrimSpace(git(t, repo, "rev-parse", "--path-format=absolute", "--git-common-dir")))
+	// lock vs remove --force
+	git(t, repo, "worktree", "lock", tree.Worktree)
+	cmd := exec.Command("git", "-C", repo, "worktree", "remove", "--force", tree.Worktree)
+	out, err := cmd.CombinedOutput()
+	t.Logf("remove --force on locked: err=%v out=%q", err, string(out))
+	if _, serr := os.Stat(tree.Worktree); serr == nil {
+		t.Logf("worktree still exists")
+	}
+	git(t, repo, "worktree", "unlock", tree.Worktree)
+	// branch -D when branch is main repo's HEAD
+	git(t, repo, "symbolic-ref", "HEAD", "refs/heads/"+tree.Branch)
+	cmd = exec.Command("git", "-C", repo, "branch", "-q", "-D", tree.Branch)
+	out, err = cmd.CombinedOutput()
+	t.Logf("branch -D (checked out in main): err=%v out=%q", err, string(out))
+	cmd = exec.Command("git", "-C", repo, "show-ref", "--verify", "-q", "refs/heads/"+tree.Branch)
+	_, err = cmd.CombinedOutput()
+	t.Logf("show-ref existing: err=%v", err)
+	cmd = exec.Command("git", "-C", repo, "show-ref", "--verify", "-q", "refs/heads/nonexistent")
+	_, err = cmd.CombinedOutput()
+	t.Logf("show-ref missing: err=%v", err)
+}
+
 func TestApplyConflictLeavesRepoUnchanged(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	repo := newRepo(t)
@@ -278,4 +323,231 @@ func TestApplyConflictLeavesRepoUnchanged(t *testing.T) {
 		t.Errorf("repo file changed: %q", data)
 	}
 	Clean(res, false)
+}
+
+// TestCommitEditsRefusesChangedGitFile is fix 1's host half: a worktree whose .git file
+// was rewritten to point at a gitdir outside the repo's common dir is refused, and
+// nothing is committed.
+func TestCommitEditsRefusesChangedGitFile(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	repo := newRepo(t)
+	tree, err := Create(repo, "0101-010101-gitfile", "mistral", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree.Worktree, "c.txt"), []byte("worker\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// the worker repoints the worktree's .git at a gitdir it controls
+	gitFile := filepath.Join(tree.Worktree, ".git")
+	orig, err := os.ReadFile(gitFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := t.TempDir()
+	git(t, elsewhere, "init", "-q")
+	if err := os.WriteFile(gitFile, []byte("gitdir: "+filepath.Join(elsewhere, ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := &run.Record{
+		ID: "0101-010101-gitfile", Mode: "write", Worker: "mistral",
+		Repo: repo, Branch: tree.Branch, Worktree: tree.Worktree,
+		Title: "test", Start: tree.Start, Rounds: 1,
+	}
+	err = CommitEdits(res, "mistral")
+	if err == nil || !strings.Contains(err.Error(), "the worktree's .git was changed") {
+		t.Errorf("CommitEdits with a rewritten .git: %v", err)
+	}
+	if _, err := Diff(res); err == nil || !strings.Contains(err.Error(), "the worktree's .git was changed") {
+		t.Errorf("Diff with a rewritten .git: %v", err)
+	}
+	// nothing is committed: the branch did not move and no commit was recorded
+	if head := strings.TrimSpace(git(t, repo, "rev-parse", tree.Branch)); head != tree.Start {
+		t.Errorf("branch moved to %s, want %s", head, tree.Start)
+	}
+	if res.Commit != "" {
+		t.Errorf("commit recorded: %q", res.Commit)
+	}
+	// a gitdir inside the repo's own git dir, but not a worktrees/<name> entry, is refused
+	// too: the repo's .git itself would bring the main checkout's hooks and config
+	commonDir := filepath.Join(repo, ".git")
+	for _, d := range []string{commonDir, filepath.Join(commonDir, "hooks"), filepath.Join(commonDir, "worktrees")} {
+		if err := os.WriteFile(gitFile, []byte("gitdir: "+d+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Diff(res); err == nil || !strings.Contains(err.Error(), "the worktree's .git was changed") {
+			t.Errorf("Diff with gitdir %s: %v", d, err)
+		}
+	}
+	// restore the .git file so the worktree can be removed again
+	if err := os.WriteFile(gitFile, orig, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	Clean(&run.Record{Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch}, false)
+}
+
+// TestCommitEditsRunsNoHooks is fix 1's defence in depth: every git run in a worktree
+// gets -c core.hooksPath=/dev/null, so a post-commit hook (which --no-verify does not
+// skip) never runs on the host.
+func TestCommitEditsRunsNoHooks(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	repo := newRepo(t)
+	tree, err := Create(repo, "0101-010101-hooks", "mistral", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer Clean(&run.Record{Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch}, false)
+	marker := filepath.Join(t.TempDir(), "hook-ran")
+	// install the hook in the common hooks dir and in the per-worktree gitdir's hooks
+	// dir, so the test holds whichever one git reads for a linked worktree
+	data, err := os.ReadFile(filepath.Join(tree.Worktree, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitDir := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(data)), "gitdir:"))
+	for _, dir := range []string{filepath.Join(repo, ".git", "hooks"), filepath.Join(gitDir, "hooks")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "post-commit"), []byte("#!/bin/sh\necho ran >> "+marker+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(tree.Worktree, "c.txt"), []byte("worker\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := &run.Record{
+		ID: "0101-010101-hooks", Mode: "write", Worker: "mistral",
+		Repo: repo, Branch: tree.Branch, Worktree: tree.Worktree,
+		Title: "test", Start: tree.Start, Rounds: 1,
+	}
+	if err := CommitEdits(res, "mistral"); err != nil {
+		t.Fatal(err)
+	}
+	if res.Commit == tree.Start {
+		t.Fatal("no commit was made")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("the post-commit hook ran on the host: %v", err)
+	}
+}
+
+// TestSnapshotSymlinkNotFollowed is fix 6: an untracked symlink is recreated as a
+// symlink with the same target, never copied by content — following it would leak the
+// target's content into the worker-readable worktree and into the snapshot commit.
+func TestSnapshotSymlinkNotFollowed(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	repo := newRepo(t)
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "id_rsa")
+	if err := os.WriteFile(secret, []byte("SECRET KEY MATERIAL\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(repo, "leak")); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := Create(repo, "0101-010101-symlink", "mistral", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer Clean(&run.Record{Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch}, false)
+	dst := filepath.Join(tree.Worktree, "leak")
+	info, err := os.Lstat(dst)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("leak is not a symlink in the worktree: %v %v", info, err)
+	}
+	if target, _ := os.Readlink(dst); target != secret {
+		t.Errorf("symlink target %q, want %q", target, secret)
+	}
+	// the snapshot commit stores the link, not the target's content
+	if out := git(t, tree.Worktree, "show", "HEAD:leak"); strings.Contains(out, "SECRET KEY MATERIAL") {
+		t.Errorf("the target's content was committed:\n%s", out)
+	}
+}
+
+// TestCreateFailureLeavesNoWorktree is fix 8: when anything after `git worktree add`
+// fails, the worktree and the branch are removed again before the error is returned.
+func TestCreateFailureLeavesNoWorktree(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	repo := newRepo(t)
+	old := snapshotFn
+	snapshotFn = func(repo, wt string) (string, error) { return "", errors.New("injected snapshot failure") }
+	t.Cleanup(func() { snapshotFn = old })
+	_, err := Create(repo, "0101-010101-fail", "mistral", "")
+	if err == nil || !strings.Contains(err.Error(), "injected snapshot failure") {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, serr := os.Stat(filepath.Join(worktreesDir(), "0101-010101-fail")); !os.IsNotExist(serr) {
+		t.Errorf("worktree left behind: %v", serr)
+	}
+	if out := git(t, repo, "branch", "--list", "baton/mistral/0101-010101-fail"); strings.TrimSpace(out) != "" {
+		t.Errorf("branch left behind: %q", out)
+	}
+	if out := git(t, repo, "worktree", "list", "--porcelain"); strings.Contains(out, "0101-010101-fail") {
+		t.Errorf("worktree still registered:\n%s", out)
+	}
+}
+
+// TestCleanReportsFailures is fix 5: Clean returns an error when the worktree cannot be
+// removed (and is still there) or the branch cannot be deleted, and sets Cleaned only on
+// success.
+func TestCleanReportsFailures(t *testing.T) {
+	t.Run("locked worktree", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		repo := newRepo(t)
+		tree, err := Create(repo, "0101-010101-locked", "mistral", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		git(t, repo, "worktree", "lock", tree.Worktree)
+		res := &run.Record{Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch}
+		err = Clean(res, false)
+		if err == nil || !strings.Contains(err.Error(), "could not remove the worktree") {
+			t.Fatalf("Clean of a locked worktree: %v", err)
+		}
+		if res.Cleaned != "" {
+			t.Errorf("cleaned set despite the failure: %q", res.Cleaned)
+		}
+		if _, serr := os.Stat(tree.Worktree); serr != nil {
+			t.Errorf("worktree gone despite the error: %v", serr)
+		}
+		git(t, repo, "worktree", "unlock", tree.Worktree)
+		if err := Clean(res, false); err != nil {
+			t.Fatalf("Clean after unlock: %v", err)
+		}
+		if res.Cleaned != "worktree and branch" {
+			t.Errorf("cleaned: %q", res.Cleaned)
+		}
+	})
+	t.Run("branch delete fails", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		repo := newRepo(t)
+		tree, err := Create(repo, "0101-010101-branch", "mistral", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// the branch is checked out in the main repo: git refuses to delete it
+		head := strings.TrimSpace(git(t, repo, "symbolic-ref", "HEAD"))
+		git(t, repo, "symbolic-ref", "HEAD", "refs/heads/"+tree.Branch)
+		defer git(t, repo, "symbolic-ref", "HEAD", head)
+		res := &run.Record{Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch}
+		err = Clean(res, false)
+		if err == nil || !strings.Contains(err.Error(), "could not delete the branch") {
+			t.Fatalf("Clean with an undeletable branch: %v", err)
+		}
+		if res.Cleaned != "" {
+			t.Errorf("cleaned set despite the failure: %q", res.Cleaned)
+		}
+		// the worktree was removed all the same
+		if _, serr := os.Stat(tree.Worktree); !os.IsNotExist(serr) {
+			t.Errorf("worktree still there: %v", serr)
+		}
+		// keeping the branch is not an error
+		if err := Clean(res, true); err != nil {
+			t.Fatalf("Clean with keepBranch: %v", err)
+		}
+		if res.Cleaned != "worktree" {
+			t.Errorf("cleaned: %q", res.Cleaned)
+		}
+	})
 }

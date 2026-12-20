@@ -44,9 +44,11 @@ func dropped(name string) bool {
 // are the run's writable paths (they must exist: a missing one is an error), extraRW the
 // adapter's own (files or directories; a missing one is skipped, as in the script, and a
 // listed path is not masked by the hidden lists below), setEnv the environment to set
-// for the worker. It returns the argv to exec, the environment to run it with, and a
-// cleanup function that removes the private temp dir.
-func Command(workdir string, rw, extraRW []string, setEnv map[string]string, argv []string) (full []string, env []string, cleanup func(), err error) {
+// for the worker, and bus whether the adapter needs the session D-Bus bound (only when
+// the socket exists: binding a missing one fails bwrap). It returns the argv to exec,
+// the environment to run it with, and a cleanup function that removes the private temp
+// dir.
+func Command(workdir string, rw, extraRW []string, setEnv map[string]string, bus bool, argv []string) (full []string, env []string, cleanup func(), err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, nil, nil, err
@@ -73,7 +75,14 @@ func Command(workdir string, rw, extraRW []string, setEnv map[string]string, arg
 		"--dev", "/dev",
 		"--proc", "/proc",
 		"--tmpfs", runDir,
-		"--bind", filepath.Join(runDir, "bus"), filepath.Join(runDir, "bus"),
+	}
+	// The session bus only when the adapter asked for it and the socket exists: the bus
+	// reaches the unlocked keyring, and binding a missing socket fails bwrap.
+	busSock := filepath.Join(runDir, "bus")
+	if bus {
+		if _, err := os.Stat(busSock); err == nil {
+			full = append(full, "--bind", busSock, busSock)
+		}
 	}
 	// A path the adapter asks for writable must not be masked by the hidden lists:
 	// a later bind would otherwise bind the mask (/dev/null or the tmpfs) over itself.
@@ -117,6 +126,14 @@ func Command(workdir string, rw, extraRW []string, setEnv map[string]string, arg
 			return nil, nil, nil, fmt.Errorf("writable path %s is not a directory", p)
 		}
 		full = append(full, "--bind", p, p)
+		// A linked worktree's .git is a regular file inside the writable path. Bind it
+		// read-only right after the writable bind, so the worker can neither rewrite it
+		// nor replace it (EROFS/EBUSY) to point host git at a gitdir it controls; the
+		// rest of the worktree stays writable.
+		gitFile := filepath.Join(p, ".git")
+		if info, err := os.Lstat(gitFile); err == nil && info.Mode().IsRegular() {
+			full = append(full, "--ro-bind", gitFile, gitFile)
+		}
 	}
 	if workdir != "" {
 		full = append(full, "--chdir", workdir)

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 	"github.com/nochinsky/baton/internal/adapter"
@@ -57,8 +58,18 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	var cfg Config
-	if _, err := toml.DecodeFile(path, &cfg); err != nil {
+	md, err := toml.DecodeFile(path, &cfg)
+	if err != nil {
 		return Config{}, fmt.Errorf("%s: %v", path, err)
+	}
+	// A key the struct has no field for is a typo (paralle = 3): fail instead of
+	// silently falling back to the default.
+	if undecoded := md.Undecoded(); len(undecoded) > 0 {
+		keys := make([]string, 0, len(undecoded))
+		for _, k := range undecoded {
+			keys = append(keys, k.String())
+		}
+		return Config{}, fmt.Errorf("%s: unknown key(s) in config.toml: %s", path, strings.Join(keys, ", "))
 	}
 	if err := cfg.validate(); err != nil {
 		return Config{}, fmt.Errorf("%s: %v", path, err)

@@ -181,7 +181,7 @@ func runWorker(req runRequest) (string, error) {
 			AddDirs:    req.addDirs,
 		})
 		rw := append(slices.Clone(req.rw), exportDir)
-		full, env, cleanup, err := sandboxCommand(req.workdir, rw, extraRW, req.adapter.SandboxEnv(), append([]string{command}, argv...))
+		full, env, cleanup, err := sandboxCommand(req.workdir, rw, extraRW, req.adapter.SandboxEnv(), req.adapter.SandboxBus(), append([]string{command}, argv...))
 		if err != nil {
 			return result, err
 		}
@@ -490,6 +490,11 @@ func continueWrite(cfg config.Config, b *budget, id string, task []byte, review 
 	if err != nil {
 		return err
 	}
+	// The opt-out is re-checked like for a new run: the repo may have refused the
+	// worker since the first round.
+	if worktree.OptedOut(res.Repo, w.Name) {
+		return fmt.Errorf("%s opted out of %s (git config baton.%s false)", res.Repo, w.Name, w.Name)
+	}
 	ad, err := adapter.For(w.CLI)
 	if err != nil {
 		return err
@@ -503,27 +508,30 @@ func continueWrite(cfg config.Config, b *budget, id string, task []byte, review 
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(d, "task.md"), os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(f, "\n\n---\nFollow-up (round %d):\n%s", res.Rounds+1, task); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
 	context := "\nThis is a follow-up round. The worktree already contains your earlier edits.\n" +
 		"The original task was:\n" + string(original) + "\n\nYour previous report:\n" + string(prev) + "\n\n" +
 		"The reviewer's follow-up is below; it takes precedence over the original task.\n"
 	prompt := strings.NewReplacer("{wt}", res.Worktree, "{context}", context).Replace(writePreamble) + string(task)
+	round := res.Rounds + 1
 	report, err := runWorker(runRequest{
 		res: res, worker: w, adapter: ad, prompt: prompt,
 		workdir: res.Worktree, rw: []string{res.Worktree},
 		mode: "write", budget: *b,
 	})
 	if err != nil {
+		return err
+	}
+	// The follow-up joins task.md only now that the round ran: a failed round must not
+	// leave it behind, or a retry would find it already appended and add it again.
+	f, err := os.OpenFile(filepath.Join(d, "task.md"), os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(f, "\n\n---\nFollow-up (round %d):\n%s", round, task); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
 		return err
 	}
 	return finishWrite(cfg, res, w.Name, report, review, by)

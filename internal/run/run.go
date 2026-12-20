@@ -4,11 +4,13 @@
 package run
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -74,7 +76,7 @@ func slug(text string) string {
 		s = s[:40]
 	}
 	if s == "" {
-		return "task"
+		s = "task"
 	}
 	return s
 }
@@ -117,6 +119,8 @@ func NewID(task string) (string, error) {
 var idRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,80}$`)
 
 // ClaimID claims the requested id, or allocates a fresh one when none was requested.
+// The claim is atomic: the id's directory is created with a single mkdir, so two
+// concurrent claims of the same id cannot both succeed.
 func ClaimID(requested, task string) (string, error) {
 	if requested == "" {
 		return NewID(task)
@@ -124,11 +128,13 @@ func ClaimID(requested, task string) (string, error) {
 	if !idRE.MatchString(requested) {
 		return "", fmt.Errorf("--id may only contain letters, digits, '.', '_' and '-'")
 	}
-	dir := filepath.Join(RunsDir(), requested)
-	if _, err := os.Stat(dir); err == nil {
-		return "", fmt.Errorf("run %s already exists", requested)
+	if err := os.MkdirAll(RunsDir(), 0o755); err != nil {
+		return "", err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(RunsDir(), requested), 0o755); err != nil {
+		if os.IsExist(err) {
+			return "", fmt.Errorf("run %s already exists", requested)
+		}
 		return "", err
 	}
 	return requested, nil
@@ -164,8 +170,9 @@ func Save(r *Record) error {
 	return os.Rename(tmp, filepath.Join(dir, "result.json"))
 }
 
-// List returns the runs' records, sorted by run id (oldest first), skipping unreadable
-// ones.
+// List returns the runs' records, sorted by creation time and then id, skipping
+// unreadable ones. Ids are MMDD-… and do not sort across a year boundary, so the sort
+// key is Created, not the id; the id breaks ties between equal timestamps.
 func List() []*Record {
 	entries, err := os.ReadDir(RunsDir())
 	if err != nil {
@@ -186,6 +193,12 @@ func List() []*Record {
 		}
 		out = append(out, &r)
 	}
+	slices.SortFunc(out, func(a, b *Record) int {
+		if c := cmp.Compare(a.Created, b.Created); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
 	return out
 }
 

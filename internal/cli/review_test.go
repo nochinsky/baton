@@ -12,6 +12,7 @@ import (
 
 	"github.com/nochinsky/baton/internal/config"
 	"github.com/nochinsky/baton/internal/run"
+	"github.com/nochinsky/baton/internal/worktree"
 )
 
 // setupReview points the state, config and home dirs at temp dirs, configures two
@@ -36,7 +37,7 @@ func setupReview(t *testing.T) (stateDir, repo string) {
 		t.Fatal(err)
 	}
 	old := sandboxCommand
-	sandboxCommand = func(workdir string, rw, extraRW []string, setEnv map[string]string, argv []string) ([]string, []string, func(), error) {
+	sandboxCommand = func(workdir string, rw, extraRW []string, setEnv map[string]string, bus bool, argv []string) ([]string, []string, func(), error) {
 		env := os.Environ()
 		for k, v := range setEnv {
 			env = append(env, k+"="+v)
@@ -149,14 +150,26 @@ func TestParseVerdict(t *testing.T) {
 }
 
 // reviewAuthor builds the author record of a write run over repo's last two commits.
+// The record's worktree is a genuine linked worktree, as `baton write` creates it: the
+// diff commands validate the worktree's .git file, so a record pointing at the main
+// checkout (whose .git is a directory) is refused.
 func reviewAuthor(t *testing.T, repo string, files ...string) *run.Record {
 	t.Helper()
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	start := strings.TrimSpace(gitCmd(t, repo, "rev-parse", "HEAD~1"))
+	commit := strings.TrimSpace(gitCmd(t, repo, "rev-parse", "HEAD"))
+	tree, err := worktree.Create(repo, "0101-010101-review", "mistral", commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		worktree.Clean(&run.Record{Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch}, false)
+	})
 	return &run.Record{
 		ID: "0101-010101-task", Mode: "write", Worker: "mistral",
-		Repo: repo, Worktree: repo,
-		Start:  strings.TrimSpace(gitCmd(t, repo, "rev-parse", "HEAD~1")),
-		Commit: strings.TrimSpace(gitCmd(t, repo, "rev-parse", "HEAD")),
-		Files:  files,
+		Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch,
+		Start: start, Commit: commit,
+		Files: files,
 	}
 }
 
@@ -224,7 +237,7 @@ func TestBuildReviewPromptSkipsLargeDiff(t *testing.T) {
 	if strings.Contains(prompt, "+two") {
 		t.Errorf("the large diff was inlined:\n%s", prompt)
 	}
-	for _, want := range []string{"too large to inline", "git diff " + author.Start + " " + author.Commit, repo} {
+	for _, want := range []string{"too large to inline", "git diff " + author.Start + " " + author.Commit, author.Worktree} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, prompt)
 		}
@@ -251,8 +264,13 @@ func TestReviewErrors(t *testing.T) {
 	}
 	// no changes: the worktree's HEAD is the run's start
 	repo := newRepo(t)
-	head := strings.TrimSpace(gitCmd(t, repo, "rev-parse", "HEAD"))
-	author := &run.Record{ID: "x", Mode: "write", Worker: "mistral", Repo: repo, Worktree: repo, Start: head, Title: "t"}
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	tree, err := worktree.Create(repo, "0101-010101-nochanges", "mistral", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worktree.Clean(&run.Record{Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch}, false)
+	author := &run.Record{ID: "x", Mode: "write", Worker: "mistral", Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch, Start: tree.Start, Title: "t"}
 	if _, _, err := runReview(cfg, author, ""); err == nil || !strings.Contains(err.Error(), "no changes") {
 		t.Errorf("no changes: %v", err)
 	}

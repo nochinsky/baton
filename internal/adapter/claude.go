@@ -75,6 +75,10 @@ func (claude) SandboxEnv() map[string]string {
 	return map[string]string{"MISTRAL_AUTOREVIEW": "0"}
 }
 
+// SandboxBus is false: claude needs no session bus, and the bus would let the worker
+// ask the unlocked keyring for any secret.
+func (claude) SandboxBus() bool { return false }
+
 // ParseOutcome reads a claude run's outcome from stdout, the single JSON object
 // --output-format json prints: the report is its result field and the status comes from
 // the report's STATUS line, as with vibe. The run failed when stdout isn't that JSON,

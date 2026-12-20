@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -216,7 +217,7 @@ func setupCLI(t *testing.T, name, cli string) (stateDir string) {
 		t.Fatal(err)
 	}
 	old := sandboxCommand
-	sandboxCommand = func(workdir string, rw, extraRW []string, setEnv map[string]string, argv []string) ([]string, []string, func(), error) {
+	sandboxCommand = func(workdir string, rw, extraRW []string, setEnv map[string]string, bus bool, argv []string) ([]string, []string, func(), error) {
 		env := os.Environ()
 		for k, v := range setEnv {
 			env = append(env, k+"="+v)
@@ -764,5 +765,129 @@ func TestTransientRetry(t *testing.T) {
 	// the retry is the same round, not a new one
 	if _, err := os.Stat(filepath.Join(state, "baton", "runs", id, "prompt-2.md")); !os.IsNotExist(err) {
 		t.Errorf("the retry created a round 2 prompt")
+	}
+}
+
+// TestCleanReportsFailure is fix 5: a worktree that cannot be removed (here: locked)
+// makes clean fail and leaves the record uncleaned, so the failure is visible.
+func TestCleanReportsFailure(t *testing.T) {
+	state := setup(t)
+	repo := newRepo(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Add a feature\nImplement it.\n")
+	if _, stderr, code := runMain(t, "write", "--task", task, "--repo", repo); code != 0 {
+		t.Fatalf("write: code %d, stderr %s", code, stderr)
+	}
+	id := runID(t, state)
+	wt := filepath.Join(state, "baton", "worktrees", id)
+	gitCmd(t, repo, "worktree", "lock", wt)
+	_, stderr, code := runMain(t, "clean", id)
+	if code == 0 || !strings.Contains(stderr, "could not remove the worktree") {
+		t.Errorf("clean of a locked worktree: code %d, stderr %s", code, stderr)
+	}
+	if res := loadResult(t, state, id); res["cleaned"] != nil {
+		t.Errorf("cleaned set despite the failure: %v", res)
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Errorf("worktree gone despite the error: %v", err)
+	}
+	gitCmd(t, repo, "worktree", "unlock", wt)
+	if _, stderr, code := runMain(t, "clean", id); code != 0 {
+		t.Fatalf("clean after unlock: code %d, stderr %s", code, stderr)
+	}
+	if res := loadResult(t, state, id); res["cleaned"] != "worktree and branch" {
+		t.Errorf("cleaned: %v", res)
+	}
+}
+
+// TestApplyReportsCleanupFailure is fix 5's apply half: the diff is already applied when
+// the cleanup fails, so apply says so and leaves the record applied but not cleaned.
+func TestApplyReportsCleanupFailure(t *testing.T) {
+	state := setup(t)
+	repo := newRepo(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Add a feature\nImplement it.\n")
+	if _, stderr, code := runMain(t, "write", "--task", task, "--repo", repo); code != 0 {
+		t.Fatalf("write: code %d, stderr %s", code, stderr)
+	}
+	id := runID(t, state)
+	wt := filepath.Join(state, "baton", "worktrees", id)
+	gitCmd(t, repo, "worktree", "lock", wt)
+	_, stderr, code := runMain(t, "apply", id)
+	if code == 0 || !strings.Contains(stderr, "cleanup failed") || !strings.Contains(stderr, "stays applied") {
+		t.Errorf("apply with a locked worktree: code %d, stderr %s", code, stderr)
+	}
+	// the diff is applied all the same
+	if data, _ := os.ReadFile(filepath.Join(repo, "fake-work.txt")); string(data) != "written by the fake worker\n" {
+		t.Errorf("repo fake-work.txt: %q", data)
+	}
+	res := loadResult(t, state, id)
+	if res["applied"] == nil || res["cleaned"] != nil {
+		t.Errorf("result: %v", res)
+	}
+	gitCmd(t, repo, "worktree", "unlock", wt)
+	if _, stderr, code := runMain(t, "clean", id); code != 0 {
+		t.Fatalf("clean after unlock: code %d, stderr %s", code, stderr)
+	}
+}
+
+// TestWriteContinueRechecksOptOut is fix 9's first half: the repo may have refused the
+// worker since the first round, and a refused round leaves no follow-up in task.md.
+func TestWriteContinueRechecksOptOut(t *testing.T) {
+	state := setup(t)
+	repo := newRepo(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Add a feature\nImplement it.\n")
+	if _, stderr, code := runMain(t, "write", "--task", task, "--repo", repo); code != 0 {
+		t.Fatalf("write: code %d, stderr %s", code, stderr)
+	}
+	id := runID(t, state)
+	gitCmd(t, repo, "config", "baton.mistral", "false")
+	more := filepath.Join(t.TempDir(), "MORE.md")
+	writeFile(t, more, "Also add tests.\n")
+	_, stderr, code := runMain(t, "write", "--continue", id, "--task", more)
+	if code == 0 || !strings.Contains(stderr, "opted out") {
+		t.Errorf("continue after the opt-out: code %d, stderr %s", code, stderr)
+	}
+	taskMD, err := os.ReadFile(filepath.Join(state, "baton", "runs", id, "task.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(taskMD), "Follow-up") {
+		t.Errorf("task.md gained the follow-up despite the refused round:\n%s", taskMD)
+	}
+}
+
+// TestWriteContinueFailedRoundKeepsTaskMD is fix 9's second half: the follow-up joins
+// task.md only after the round ran, so a round that never ran leaves no duplicate behind.
+func TestWriteContinueFailedRoundKeepsTaskMD(t *testing.T) {
+	state := setup(t)
+	repo := newRepo(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Add a feature\nImplement it.\n")
+	if _, stderr, code := runMain(t, "write", "--task", task, "--repo", repo); code != 0 {
+		t.Fatalf("write: code %d, stderr %s", code, stderr)
+	}
+	id := runID(t, state)
+	// the round never runs: the sandbox command itself fails
+	old := sandboxCommand
+	sandboxCommand = func(workdir string, rw, extraRW []string, setEnv map[string]string, bus bool, argv []string) ([]string, []string, func(), error) {
+		return nil, nil, nil, errors.New("sandbox unavailable")
+	}
+	t.Cleanup(func() { sandboxCommand = old })
+	more := filepath.Join(t.TempDir(), "MORE.md")
+	writeFile(t, more, "Also add tests.\n")
+	if _, stderr, code := runMain(t, "write", "--continue", id, "--task", more); code == 0 {
+		t.Errorf("continue with a broken sandbox: code 0, stderr %s", stderr)
+	}
+	taskMD, err := os.ReadFile(filepath.Join(state, "baton", "runs", id, "task.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(taskMD), "Follow-up") {
+		t.Errorf("a round that never ran left the follow-up in task.md:\n%s", taskMD)
+	}
+	if res := loadResult(t, state, id); res["rounds"] != float64(1) {
+		t.Errorf("rounds: %v", res["rounds"])
 	}
 }

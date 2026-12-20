@@ -1,7 +1,7 @@
 # baton: design
 
 You install baton and the coding agents you pay for or run locally: Claude Code, Codex,
-Gemini CLI, Mistral Vibe, opencode, and so on. One of them leads. It plans, decides and
+Antigravity, Mistral Vibe, opencode, and so on. One of them leads. It plans, decides and
 checks, and hands the rest to the others: cheap and free ones read and type, and a
 different vendor's agent reviews each change. Every agent can play every role. baton is the
 layer that makes them work together, so you get more out of every subscription.
@@ -53,7 +53,7 @@ lead = "claude"               # who `baton lead` starts (default: the first work
 
 [[worker]]
 name = "mistral"              # what --to and --as take
-cli = "vibe"                  # adapter: vibe, claude; later codex, gemini, opencode, ...
+cli = "vibe"                  # adapter: vibe, claude; later codex, opencode, agy, ...
 model = "mistral-5-0-flash"   # optional: the CLI's own default otherwise
 thinking = "max"              # optional
 tier = "cheap"                # free | cheap | scarce: the order routing tries them in
@@ -73,7 +73,8 @@ headless command line (prompt, working directory, read-only or not, budgets, mod
 machine-readable output) and turns what the CLI wrote back into an outcome: report, token
 usage, cost if reported, why it stopped, and whether the failure is transient or a quota.
 It says what the CLI needs inside the sandbox: the files it must write (a token it refreshes,
-its logs) and the environment it signs in with. For the lead, it says how to start the CLI
+its logs), files mounted elsewhere (a private home with the user's config read-only in it),
+and whether it needs the session bus. For the lead, it says how to start the CLI
 interactively with extra instructions (Claude Code: `--append-system-prompt`; the others each
 have their own way). Adding an agent to baton means adding one adapter file.
 
@@ -81,7 +82,17 @@ have their own way). Adding an agent to baton means adding one adapter file.
 run's own directory, a write run's worktree, and the few files the CLI must write. SSH and GPG
 keys, other tools' credentials and browser profiles are hidden. A worker's own config stays
 read-only, so it can't plant hooks or MCP servers that would run outside the sandbox later.
-Environment variables that look like secrets are dropped, except the ones its adapter needs.
+Environment variables that look like secrets are dropped: workers sign in the way the CLI
+does by itself (a token file, the keyring), never through keys baton passes on.
+
+A write run's worktree is writable, but its `.git` file is mounted read-only: baton runs git
+on the host in that worktree after the run, so a worker must not be able to point it at a git
+directory of its own, with hooks that would run outside the sandbox. Host-side git in a
+worktree also runs with hooks and fsmonitor turned off.
+
+One known gap: an adapter that needs the session bus (Vibe keeps its sign-in in the keyring)
+gets the whole bus, so that worker could ask the unlocked keyring for other secrets too. Only
+adapters that declare it get the bus. A filtering proxy for the keyring is a possible later fix.
 
 **Worktree.** A write run starts from HEAD plus the current uncommitted changes (or from
 `--base REF`). The worker never commits; baton commits its edits to the branch
@@ -102,8 +113,9 @@ linked in; build leftovers (`__pycache__`, `*.pyc`, tool caches) are never commi
 3. **Review** (done). `baton review ID [--by WORKER]` gives a write run's task and
    diff to another worker, preferring another vendor's CLI, read-only. `write --review` does it
    right after the write.
-4. **Every agent as a worker.** Adapters for Codex, Gemini CLI and opencode, each verified
-   for real, sandboxed. `baton setup` finds the installed agents and writes the config.
+4. **Every agent as a worker.** Adapters for Codex, opencode and Antigravity (`agy -p`),
+   each verified for real, sandboxed. (Google no longer lets Gemini CLI sign in with a personal
+   Google account; it points to Antigravity. Gemini CLI with an API key can come later.) `baton setup` finds the installed agents and writes the config.
 5. **Every agent as the lead.** `baton guide` and `baton lead [--as WORKER]`, with a lead
    adapter method for each CLI. The Claude-only mistral-delegate skill and vibe-task are
    retired in favour of `baton guide`.

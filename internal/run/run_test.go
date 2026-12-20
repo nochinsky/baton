@@ -1,10 +1,12 @@
 package run
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -57,6 +59,39 @@ func TestClaimID(t *testing.T) {
 	}
 }
 
+// TestClaimIDConcurrent is fix 4: the claim is a single mkdir, so of many concurrent
+// claims of the same id exactly one succeeds — a Stat-then-MkdirAll claim lets several
+// through the race window.
+func TestClaimIDConcurrent(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	for round := 0; round < 50; round++ {
+		id := fmt.Sprintf("race-%d", round)
+		const claimants = 32
+		results := make([]error, claimants)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := 0; i < claimants; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				_, results[i] = ClaimID(id, "task")
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		won := 0
+		for _, err := range results {
+			if err == nil {
+				won++
+			}
+		}
+		if won != 1 {
+			t.Fatalf("round %d: %d of %d concurrent claims succeeded, want exactly 1", round, won, claimants)
+		}
+	}
+}
+
 func TestSaveLoadList(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	if err := Save(&Record{ID: "b-run", Mode: "explore", Status: "done", Created: 123.5, Rounds: 1}); err != nil {
@@ -81,6 +116,25 @@ func TestSaveLoadList(t *testing.T) {
 	list := List()
 	if len(list) != 2 || list[0].ID != "a-run" || list[1].ID != "b-run" {
 		t.Errorf("list: %v", list)
+	}
+}
+
+// TestListSortsByCreated is fix 7: ids are MMDD-… and do not sort across a year
+// boundary, so the list is ordered by Created (then id), not by id. Here the id order
+// and the creation order disagree on purpose.
+func TestListSortsByCreated(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	// "1231-…" (Dec 31) was created before "0101-…" (Jan 1 of the next year), but the
+	// id strings sort the other way
+	if err := Save(&Record{ID: "0101-000000-z", Mode: "explore", Created: 200}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(&Record{ID: "1231-235959-a", Mode: "explore", Created: 100}); err != nil {
+		t.Fatal(err)
+	}
+	list := List()
+	if len(list) != 2 || list[0].ID != "1231-235959-a" || list[1].ID != "0101-000000-z" {
+		t.Errorf("list order: %v", list)
 	}
 }
 

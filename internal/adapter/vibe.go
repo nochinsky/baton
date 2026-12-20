@@ -59,6 +59,10 @@ func (vibe) SandboxEnv() map[string]string {
 	return map[string]string{"VIBE_SESSION_LOGGING__ENABLED": "false"}
 }
 
+// SandboxBus is true: vibe reads its Mistral sign-in from the OS keyring over the
+// session bus.
+func (vibe) SandboxBus() bool { return true }
+
 // ParseOutcome reads a vibe run's outcome, as vibe-task's run_vibe computed it: the
 // report is stdout trimmed; the status comes from the last STATUS line, else from the
 // exit code (3 is vibe's time limit) and whether the report is empty; the usage comes

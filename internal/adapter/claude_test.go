@@ -179,6 +179,9 @@ func TestClaudeSandboxNeeds(t *testing.T) {
 	if env := (claude{}).SandboxEnv(); env["MISTRAL_AUTOREVIEW"] != "0" {
 		t.Errorf("env: %v", env)
 	}
+	if (claude{}).SandboxBus() {
+		t.Error("claude must not get the session bus: it would reach the unlocked keyring")
+	}
 	if (claude{}).Name() != "claude" {
 		t.Errorf("name: %q", (claude{}).Name())
 	}
