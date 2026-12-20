@@ -1,7 +1,8 @@
 // Package cli is baton's command line.
 //
 //	baton                            start the lead: your agent CLI, interactive, with the guide
-//	baton [lead] --as WORKER         the same, with a chosen worker
+//	baton [lead] --as WORKER [-- ARGS...]
+//	                                the same, with a chosen worker; ARGS go to the lead's CLI
 //	baton guide                      print the lead's guide, for a lead started by hand
 //	baton guide setup                how the lead sets baton up (workers, lead, local models)
 //	baton setup
@@ -10,6 +11,7 @@
 //	baton write --task SPEC.md --repo REPO [--to WORKER|auto] [--base REF] [--review] [budget flags]
 //	baton write --continue ID --task MORE.md [budget flags]
 //	baton review ID [--by WORKER]
+//	baton review --changes [--repo DIR] [--base REF] [--task NOTE.md] [--by WORKER]
 //	baton show ID | diff ID | apply ID [--keep] | clean ID [--keep-branch] | list
 //	baton watch [--once] [--interval S]   live view of running workers, for a second terminal
 //	baton usage [--days N] [--worker NAME]   tokens, cost and runs per worker per day
@@ -49,8 +51,10 @@ commands:
                            terminal, already told it is the lead and how to use the workers;
                            baton replaces itself with the CLI (not sandboxed: your own session)
                            with no config yet, runs setup first
-  [lead] --as WORKER       the same, with a worker chosen for this session (default: the
+  [lead] --as WORKER [-- ARGS]
+                           the same, with a worker chosen for this session (default: the
                            config's lead, else the first worker)
+                           ARGS go to the lead's CLI, e.g. baton -- --resume
   guide                    print the lead's guide with the current workers table, for a lead
                            started by hand
   guide setup              how the lead sets baton up: workers, the lead, local models, two
@@ -66,6 +70,8 @@ commands:
       follow-up round in the same worktree, with the same worker
   review ID [--by WORKER]
       give a write run's task and diff to a second worker, read-only; prints its verdict
+  review --changes [--repo DIR] [--base REF] [--task NOTE.md] [--by WORKER]
+      another vendor's worker reviews your own uncommitted changes, read-only; prints its verdict
   show ID                  result, report and diffstat
   diff ID                  the worker's full diff
   apply ID [--keep]        apply the diff to the working copy, unstaged
@@ -95,6 +101,11 @@ var sandboxCommand = sandbox.Command
 func Main(args []string) int {
 	// `baton --as WORKER` is `baton lead --as WORKER`: the lead is what plain baton starts.
 	if len(args) > 0 && (args[0] == "--as" || strings.HasPrefix(args[0], "--as=") || args[0] == "-as" || strings.HasPrefix(args[0], "-as=")) {
+		args = append([]string{"lead"}, args...)
+	}
+	// `baton -- ARGS` is `baton lead -- ARGS`: everything after `--` goes to the lead's
+	// CLI. Rewriting it here keeps the global flag parse from eating a leading `--`.
+	if len(args) > 0 && args[0] == "--" {
 		args = append([]string{"lead"}, args...)
 	}
 	global := flag.NewFlagSet("baton", flag.ContinueOnError)
@@ -237,10 +248,11 @@ func flags(fs *flag.FlagSet, args []string) error {
 	return nil
 }
 
-// parseID parses a command's flags and its single positional run ID. flag.Parse stops at
-// the first positional and baton takes the ID on either side of the flags, so the args
-// are split first; a flag that takes a value keeps its value with it on the flag side.
-func parseID(fs *flag.FlagSet, args []string) (string, error) {
+// splitArgs splits a command's args into the flag args and the positional ones.
+// flag.Parse stops at the first positional and baton takes the ID on either side of the
+// flags, so the args are split first; a flag that takes a value keeps its value with it
+// on the flag side.
+func splitArgs(fs *flag.FlagSet, args []string) ([]string, []string) {
 	var flagArgs, positional []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -266,6 +278,12 @@ func parseID(fs *flag.FlagSet, args []string) (string, error) {
 			flagArgs = append(flagArgs, args[i])
 		}
 	}
+	return flagArgs, positional
+}
+
+// parseID parses a command's flags and its single positional run ID.
+func parseID(fs *flag.FlagSet, args []string) (string, error) {
+	flagArgs, positional := splitArgs(fs, args)
 	if err := flags(fs, flagArgs); err != nil {
 		return "", err
 	}

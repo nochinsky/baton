@@ -40,9 +40,17 @@ type gitResult struct {
 }
 
 func runGit(dir string, args ...string) gitResult {
+	return runGitEnv(dir, nil, args...)
+}
+
+// runGitEnv is runGit with a chosen environment; a nil env inherits the process's, as
+// exec.Command does. The extra environment is for plumbing that must not touch the
+// user's index (WorkingChange's GIT_INDEX_FILE).
+func runGitEnv(dir string, env []string, args ...string) gitResult {
 	argv := append([]string{"-C", dir}, gitSafety...)
 	argv = append(argv, args...)
 	cmd := exec.Command("git", argv...)
+	cmd.Env = env
 	var out, errBuf bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errBuf
@@ -63,7 +71,12 @@ func runGit(dir string, args ...string) gitResult {
 // gitOut runs git -C dir with args and returns stdout; a non-zero exit is an error that
 // quotes the stderr, as vibe-task's git() died with.
 func gitOut(dir string, args ...string) ([]byte, error) {
-	r := runGit(dir, args...)
+	return gitOutEnv(dir, nil, args...)
+}
+
+// gitOutEnv is gitOut with a chosen environment, as runGitEnv is runGit.
+func gitOutEnv(dir string, env []string, args ...string) ([]byte, error) {
+	r := runGitEnv(dir, env, args...)
 	if r.err != nil {
 		return nil, r.err
 	}
@@ -408,18 +421,12 @@ func CommitEdits(res *run.Record, worker string) error {
 		return err
 	}
 	res.Commit = strings.TrimSpace(string(head))
-	out, err := gitOut(wt, "diff", "--no-renames", "--name-only", res.Start, res.Commit)
+	files, err := filesBetween(wt, res.Start, res.Commit)
 	if err != nil {
 		return err
 	}
-	files := []string{}
-	for _, f := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if f != "" {
-			files = append(files, f)
-		}
-	}
 	res.Files = files
-	out, err = gitOut(wt, "diff", "--shortstat", res.Start, res.Commit)
+	out, err := gitOut(wt, "diff", "--shortstat", res.Start, res.Commit)
 	if err != nil {
 		return err
 	}
@@ -431,40 +438,48 @@ func CommitEdits(res *run.Record, worker string) error {
 	return nil
 }
 
-// Diff returns the run's full diff, start..commit.
-func Diff(res *run.Record) ([]byte, error) {
-	if err := checkGitDir(res.Repo, res.Worktree); err != nil {
-		return nil, err
-	}
-	return gitOut(res.Worktree, "diff", res.Start, res.Commit)
+// diffBetween returns the full diff between two tree-ish refs in dir.
+func diffBetween(dir, from, to string) ([]byte, error) {
+	return gitOut(dir, "diff", from, to)
 }
 
-// DiffPaths returns the run's diff (start..commit) limited to the given paths, so a
-// review prompt can leave secret-looking files out. No paths means an empty diff, not
-// the whole diff. Paths are literal: --literal-pathspecs keeps glob characters and
-// pathspec magic in a file name from matching other files. Rename detection is off
-// (--no-renames), as in CommitEdits' file list: a rename shows up as a deletion and an
-// addition, so the caller must leave out both sides of a secret's rename (Renames).
-func DiffPaths(res *run.Record, paths []string) ([]byte, error) {
-	if err := checkGitDir(res.Repo, res.Worktree); err != nil {
-		return nil, err
-	}
+// diffBetweenPaths returns the diff between two tree-ish refs limited to the given
+// paths, so a review prompt can leave secret-looking files out. No paths means an empty
+// diff, not the whole diff. Paths are literal: --literal-pathspecs keeps glob characters
+// and pathspec magic in a file name from matching other files. Rename detection is off
+// (--no-renames): a rename shows up as a deletion and an addition, so the caller must
+// leave out both sides of a secret's rename (renamesBetween).
+func diffBetweenPaths(dir, from, to string, paths []string) ([]byte, error) {
 	if len(paths) == 0 {
 		return nil, nil
 	}
-	args := append([]string{"--literal-pathspecs", "diff", "--no-renames", res.Start, res.Commit, "--"}, paths...)
-	return gitOut(res.Worktree, args...)
+	args := append([]string{"--literal-pathspecs", "diff", "--no-renames", from, to, "--"}, paths...)
+	return gitOut(dir, args...)
 }
 
-// Renames returns the run's renames (start..commit) as old, new pairs, with git's
-// rename detection on. The changed-file list has it off, so a renamed file shows up as
-// two unrelated paths; a review prompt that leaves out a secret-looking path needs the
-// pairs to leave out its new name too, whose added lines carry the whole content.
-func Renames(res *run.Record) ([][2]string, error) {
-	if err := checkGitDir(res.Repo, res.Worktree); err != nil {
+// filesBetween returns the paths that differ between two tree-ish refs, with rename
+// detection off (--no-renames): a file renamed to an innocent-looking name still shows
+// under its old name, so the review's secret path filter can exclude it.
+func filesBetween(dir, from, to string) ([]string, error) {
+	out, err := gitOut(dir, "diff", "--no-renames", "--name-only", from, to)
+	if err != nil {
 		return nil, err
 	}
-	out, err := gitOut(res.Worktree, "diff", "-M", "-z", "--name-status", "--diff-filter=R", res.Start, res.Commit)
+	files := []string{}
+	for _, f := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	return files, nil
+}
+
+// renamesBetween returns the renames between two tree-ish refs as old, new pairs, with
+// git's rename detection on. The changed-file list has it off, so a renamed file shows
+// up as two unrelated paths; a review prompt that leaves out a secret-looking path needs
+// the pairs to leave out its new name too, whose added lines carry the whole content.
+func renamesBetween(dir, from, to string) ([][2]string, error) {
+	out, err := gitOut(dir, "diff", "-M", "-z", "--name-status", "--diff-filter=R", from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -477,6 +492,96 @@ func Renames(res *run.Record) ([][2]string, error) {
 		}
 	}
 	return pairs, nil
+}
+
+// Diff returns the run's full diff, start..commit.
+func Diff(res *run.Record) ([]byte, error) {
+	if err := checkGitDir(res.Repo, res.Worktree); err != nil {
+		return nil, err
+	}
+	return diffBetween(res.Worktree, res.Start, res.Commit)
+}
+
+// DiffPaths returns the run's diff (start..commit) limited to the given paths, so a
+// review prompt can leave secret-looking files out. No paths means an empty diff, not
+// the whole diff. Paths are literal and rename detection is off, as diffBetweenPaths
+// documents.
+func DiffPaths(res *run.Record, paths []string) ([]byte, error) {
+	if err := checkGitDir(res.Repo, res.Worktree); err != nil {
+		return nil, err
+	}
+	return diffBetweenPaths(res.Worktree, res.Start, res.Commit, paths)
+}
+
+// Renames returns the run's renames (start..commit) as old, new pairs, with git's
+// rename detection on, as renamesBetween documents.
+func Renames(res *run.Record) ([][2]string, error) {
+	if err := checkGitDir(res.Repo, res.Worktree); err != nil {
+		return nil, err
+	}
+	return renamesBetween(res.Worktree, res.Start, res.Commit)
+}
+
+// Change is a repo's working-tree change against a base ref, as `baton review
+// --changes` reviews it: Tree is the tree of the working tree's state and the methods
+// diff it against Base. Building it touches neither the user's index nor the working
+// tree.
+type Change struct {
+	Repo string
+	Base string // the base ref, as given
+	Tree string // the sha of the working tree's state
+}
+
+// WorkingChange builds the Change for repo against base. The tree is built without
+// touching the user's index or working tree: a temporary index file (GIT_INDEX_FILE in
+// a temp dir) is filled from HEAD, `git add -A` stages the working tree's state into
+// it — tracked edits and deletions plus untracked files that are not ignored — and
+// `git write-tree` writes it out. The tree objects land in the repo's object store,
+// which is append-only. Diffing base against that tree then shows everything in the
+// working tree that differs from base, committed since base included.
+func WorkingChange(repo, base string) (*Change, error) {
+	tmp, err := os.MkdirTemp("", "baton-review-index-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	// GIT_INDEX_FILE goes last: with a duplicate key exec keeps the last value.
+	env := append(os.Environ(), "GIT_INDEX_FILE="+filepath.Join(tmp, "index"))
+	if _, err := gitOutEnv(repo, env, "read-tree", "HEAD"); err != nil {
+		return nil, err
+	}
+	if _, err := gitOutEnv(repo, env, "add", "-A"); err != nil {
+		return nil, err
+	}
+	out, err := gitOutEnv(repo, env, "write-tree")
+	if err != nil {
+		return nil, err
+	}
+	return &Change{Repo: repo, Base: base, Tree: strings.TrimSpace(string(out))}, nil
+}
+
+// Diff returns the change's full diff, base..tree. Both sides are tree-ish, so the
+// user's index is not read.
+func (c *Change) Diff() ([]byte, error) {
+	return diffBetween(c.Repo, c.Base, c.Tree)
+}
+
+// Files returns the change's changed-file list, rename detection off, as filesBetween
+// documents.
+func (c *Change) Files() ([]string, error) {
+	return filesBetween(c.Repo, c.Base, c.Tree)
+}
+
+// DiffPaths returns the change's diff limited to the given paths, as diffBetweenPaths
+// documents.
+func (c *Change) DiffPaths(paths []string) ([]byte, error) {
+	return diffBetweenPaths(c.Repo, c.Base, c.Tree, paths)
+}
+
+// Renames returns the change's rename pairs, rename detection on, as renamesBetween
+// documents.
+func (c *Change) Renames() ([][2]string, error) {
+	return renamesBetween(c.Repo, c.Base, c.Tree)
 }
 
 // Apply puts the run's diff into the repo's working copy, unstaged and uncommitted. It

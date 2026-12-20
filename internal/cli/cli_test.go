@@ -239,7 +239,7 @@ func TestExploreEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	resolvedDir, _ := filepath.EvalSymlinks(dir)
-	for _, want := range []string{"--disabled-tools", "edit", "write_file", "--add-dir", resolvedDir, "--prompt-file", "--workdir", "--trust", "--output", "text", "--max-turns", "60"} {
+	for _, want := range []string{"--disabled-tools", "edit", "write_file", "--add-dir", resolvedDir, "--prompt-file", "--workdir", "--trust", "--output", "text", "--max-turns", "80"} {
 		if !slices.Contains(argv, want) {
 			t.Errorf("argv lacks %q: %q", want, argv)
 		}
@@ -305,7 +305,7 @@ func TestExploreClaudeEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	resolvedDir, _ := filepath.EvalSymlinks(dir)
-	for _, want := range []string{"-p", "--output-format", "json", "--no-session-persistence", "--permission-mode", "bypassPermissions", "--max-turns", "60", "--disallowedTools", "Edit,Write,NotebookEdit", "--add-dir", resolvedDir} {
+	for _, want := range []string{"-p", "--output-format", "json", "--no-session-persistence", "--permission-mode", "bypassPermissions", "--max-turns", "80", "--disallowedTools", "Edit,Write,NotebookEdit", "--add-dir", resolvedDir} {
 		if !slices.Contains(argv, want) {
 			t.Errorf("argv lacks %q: %q", want, argv)
 		}

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"os"
@@ -115,9 +116,74 @@ func checkReviewer(cfg config.Config, author config.Worker, review bool, by stri
 	return err
 }
 
+// changeReview is a change a review prompt inlines: the diff, the changed-file list
+// (rename detection off, so a rename shows as two paths), how to re-derive parts of the
+// diff, and the sentence telling the reviewer how to see the change itself when it is
+// too large to inline.
+type changeReview struct {
+	diff  []byte
+	files []string
+	// diffPaths returns the diff limited to the given paths; no paths means an empty
+	// diff, not the whole diff.
+	diffPaths func(paths []string) ([]byte, error)
+	// renames returns the rename pairs (old, new), rename detection on.
+	renames func() ([][2]string, error)
+	// show tells the reviewer how to see the change where it runs, e.g. "run `git diff
+	// A B` in C to read it".
+	show string
+}
+
+// inlineChange writes the change's diff into b, with the size limit and the secret
+// filter every review shares: a diff over maxInlineDiff is not inlined (the prompt
+// points at c.show instead), and files whose paths look like secrets — and both sides
+// of a rename where either side matches — are left out of an inlined diff and named.
+func inlineChange(b *strings.Builder, c changeReview) error {
+	if len(c.diff) > maxInlineDiff {
+		fmt.Fprintf(b, "The diff is %d bytes, too large to inline here; %s.\n", len(c.diff), c.show)
+		return nil
+	}
+	leaveOut := map[string]bool{}
+	for _, f := range c.files {
+		if secretRE.MatchString(f) {
+			leaveOut[f] = true
+		}
+	}
+	if len(leaveOut) > 0 {
+		// A secret renamed to an innocent name (or the reverse) carries its whole
+		// content under the other name: leave out both sides.
+		renames, err := c.renames()
+		if err != nil {
+			return err
+		}
+		for _, r := range renames {
+			if leaveOut[r[0]] || leaveOut[r[1]] || secretRE.MatchString(r[0]) || secretRE.MatchString(r[1]) {
+				leaveOut[r[0]], leaveOut[r[1]] = true, true
+			}
+		}
+	}
+	var included, excluded []string
+	for _, f := range c.files {
+		if leaveOut[f] {
+			excluded = append(excluded, f)
+		} else {
+			included = append(included, f)
+		}
+	}
+	if len(excluded) == 0 {
+		b.Write(c.diff)
+		return nil
+	}
+	filtered, err := c.diffPaths(included)
+	if err != nil {
+		return err
+	}
+	b.Write(filtered)
+	fmt.Fprintf(b, "\n\n[Left out of the diff above because the paths look like secrets (or a secret was renamed to or from them): %s]\n", strings.Join(excluded, ", "))
+	return nil
+}
+
 // buildReviewPrompt builds the review prompt: the preamble, the author's task (follow-ups
-// included) and the diff start..commit. A diff over maxInlineDiff is not inlined; files
-// whose paths look like secrets are left out of an inlined diff and named.
+// included) and the diff start..commit.
 func buildReviewPrompt(author *run.Record, task string) (string, error) {
 	diff, err := worktree.Diff(author)
 	if err != nil {
@@ -127,48 +193,44 @@ func buildReviewPrompt(author *run.Record, task string) (string, error) {
 	b.WriteString(reviewPreamble)
 	fmt.Fprintf(&b, "\nThe task the author was given:\n\n%s\n", task)
 	fmt.Fprintf(&b, "\nThe change to review, as `git diff %s %s` in %s:\n\n", author.Start, author.Commit, author.Worktree)
-	if len(diff) > maxInlineDiff {
-		fmt.Fprintf(&b, "The diff is %d bytes, too large to inline here; run `git diff %s %s` in %s to read it.\n",
-			len(diff), author.Start, author.Commit, author.Worktree)
-		return b.String(), nil
-	}
-	leaveOut := map[string]bool{}
-	for _, f := range author.Files {
-		if secretRE.MatchString(f) {
-			leaveOut[f] = true
-		}
-	}
-	if len(leaveOut) > 0 {
-		// A secret renamed to an innocent name (or the reverse) carries its whole
-		// content under the other name: leave out both sides.
-		renames, err := worktree.Renames(author)
-		if err != nil {
-			return "", err
-		}
-		for _, r := range renames {
-			if leaveOut[r[0]] || leaveOut[r[1]] || secretRE.MatchString(r[0]) || secretRE.MatchString(r[1]) {
-				leaveOut[r[0]], leaveOut[r[1]] = true, true
-			}
-		}
-	}
-	var included, excluded []string
-	for _, f := range author.Files {
-		if leaveOut[f] {
-			excluded = append(excluded, f)
-		} else {
-			included = append(included, f)
-		}
-	}
-	if len(excluded) == 0 {
-		b.Write(diff)
-		return b.String(), nil
-	}
-	filtered, err := worktree.DiffPaths(author, included)
-	if err != nil {
+	if err := inlineChange(&b, changeReview{
+		diff:  diff,
+		files: author.Files,
+		diffPaths: func(paths []string) ([]byte, error) {
+			return worktree.DiffPaths(author, paths)
+		},
+		renames: func() ([][2]string, error) { return worktree.Renames(author) },
+		show:    fmt.Sprintf("run `git diff %s %s` in %s to read it", author.Start, author.Commit, author.Worktree),
+	}); err != nil {
 		return "", err
 	}
-	b.Write(filtered)
-	fmt.Fprintf(&b, "\n\n[Left out of the diff above because the paths look like secrets (or a secret was renamed to or from them): %s]\n", strings.Join(excluded, ", "))
+	return b.String(), nil
+}
+
+// buildChangesPrompt builds the review prompt for `review --changes`: the preamble, the
+// note saying what the change is for (or that the purpose was not given, so the reviewer
+// infers it from the diff), and the working tree's diff against base, filtered as
+// buildReviewPrompt filters it. The reviewer runs in the repo itself, so the prompt
+// names `git diff BASE` plus `git status` — for the new files git diff does not show —
+// as the way to see the change.
+func buildChangesPrompt(ch *worktree.Change, diff []byte, files []string, note string, hasNote bool) (string, error) {
+	var b strings.Builder
+	b.WriteString(reviewPreamble)
+	if hasNote {
+		fmt.Fprintf(&b, "\nThe note saying what the change is for:\n\n%s\n", note)
+	} else {
+		b.WriteString("\nThe purpose of the change was not given; infer it from the diff.\n")
+	}
+	fmt.Fprintf(&b, "\nThe change to review, as `git diff %s` plus `git status` (for new files) in %s:\n\n", ch.Base, ch.Repo)
+	if err := inlineChange(&b, changeReview{
+		diff:      diff,
+		files:     files,
+		diffPaths: ch.DiffPaths,
+		renames:   ch.Renames,
+		show:      fmt.Sprintf("run `git diff %s` and `git status` in %s to read it (`git status` lists the new files `git diff` does not show)", ch.Base, ch.Repo),
+	}); err != nil {
+		return "", err
+	}
 	return b.String(), nil
 }
 
@@ -267,14 +329,139 @@ func runReview(cfg config.Config, author *run.Record, by string) (*run.Record, s
 	return res, report, nil
 }
 
-// cmdReview reviews a write run's diff with a second worker, read-only.
+// reviewChanges runs `review --changes`: a worker reviews the working tree's change
+// against base, read-only in the repo itself, exactly like a write run's review otherwise.
+// The lead made the change, so the reviewer is picked against the lead's worker (another
+// cli preferred). No author record is touched; the review's own record holds the verdict.
+// It returns the review's record and report.
+func reviewChanges(cfg config.Config, repoArg, base, taskFlag, by string) (*run.Record, string, error) {
+	dir, err := resolvePath(repoArg)
+	if err != nil {
+		return nil, "", err
+	}
+	// The repo must be inside a git work tree; the review runs at its top level.
+	dir, err = worktree.Toplevel(dir)
+	if err != nil {
+		return nil, "", err
+	}
+	if base == "" {
+		base = "HEAD"
+	}
+	var note string
+	hasNote := taskFlag != ""
+	if hasNote {
+		data, err := os.ReadFile(taskFlag)
+		if err != nil {
+			return nil, "", err
+		}
+		note = string(data)
+	}
+	lead := cfg.LeadWorker()
+	w, err := pickReviewer(cfg, lead.Name, lead.CLI, by)
+	if err != nil {
+		return nil, "", err
+	}
+	if worktree.OptedOut(dir, w.Name) {
+		return nil, "", fmt.Errorf("%s opted out of %s (git config baton.%s false)", dir, w.Name, w.Name)
+	}
+	ad, err := adapter.For(w.CLI)
+	if err != nil {
+		return nil, "", err
+	}
+	ch, err := worktree.WorkingChange(dir, base)
+	if err != nil {
+		return nil, "", err
+	}
+	diff, err := ch.Diff()
+	if err != nil {
+		return nil, "", err
+	}
+	if len(bytes.TrimSpace(diff)) == 0 {
+		return nil, "", fmt.Errorf("no changes to review in %s (against %s)", dir, base)
+	}
+	files, err := ch.Files()
+	if err != nil {
+		return nil, "", err
+	}
+	prompt, err := buildChangesPrompt(ch, diff, files, note, hasNote)
+	if err != nil {
+		return nil, "", err
+	}
+	title := "review of changes in " + filepath.Base(dir)
+	id, err := run.ClaimID("", title)
+	if err != nil {
+		return nil, "", err
+	}
+	res := &run.Record{
+		ID:      id,
+		Mode:    types.ModeReview,
+		Worker:  w.Name,
+		Dir:     dir,
+		Title:   title,
+		Created: now(),
+	}
+	// As for explore and a run's review: the record exists from the claim, with no
+	// status yet, so a review that is still going is never pruned.
+	if err := run.Save(res); err != nil {
+		return nil, "", err
+	}
+	runsDir, err := run.RunsDir()
+	if err != nil {
+		return nil, "", err
+	}
+	taskMD := "(no note)"
+	if hasNote {
+		taskMD = note
+	}
+	if err := os.WriteFile(filepath.Join(runsDir, id, "task.md"), []byte(taskMD), 0o644); err != nil {
+		return nil, "", err
+	}
+	report, err := runWorker(runRequest{
+		res: res, worker: w, adapter: ad,
+		prompt: prompt, workdir: dir,
+		mode: types.ModeReview,
+	})
+	if err != nil {
+		return nil, "", failRun(res, err)
+	}
+	res.Verdict = parseVerdict(report)
+	if err := run.Save(res); err != nil {
+		return nil, "", err
+	}
+	return res, report, nil
+}
+
+// cmdReview reviews a write run's diff with a second worker, read-only, or — with
+// --changes — the working tree's own uncommitted changes.
 func cmdReview(cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("baton review", flag.ContinueOnError)
 	by := fs.String("by", "", "reviewing worker (default: the first configured worker with a different cli)")
-	id, err := parseID(fs, args)
-	if err != nil {
+	changes := fs.Bool("changes", false, "review the working tree's changes instead of a run")
+	repoFlag := fs.String("repo", "", "repository whose changes to review (default: current directory)")
+	baseFlag := fs.String("base", "", "ref to review the changes against (default: HEAD)")
+	taskFlag := fs.String("task", "", "note saying what the change is for")
+	flagArgs, positional := splitArgs(fs, args)
+	if err := flags(fs, flagArgs); err != nil {
 		return err
 	}
+	if *changes {
+		if len(positional) > 0 {
+			return usageError{"review --changes takes no run ID"}
+		}
+		res, report, err := reviewChanges(cfg, *repoFlag, *baseFlag, *taskFlag, *by)
+		if err != nil {
+			return err
+		}
+		printResult(res, report)
+		return nil
+	}
+	if *repoFlag != "" || *baseFlag != "" || *taskFlag != "" {
+		return usageError{"--repo, --base and --task need --changes"}
+	}
+	if len(positional) != 1 {
+		return usageError{"baton review needs one run ID, or --changes"}
+	}
+	id := positional[0]
 	// The review commits the author's edits and saves the author's record: hold the
 	// author run's lock for the whole command. (A review started by write --review runs
 	// under the write's own lock on the same run.)

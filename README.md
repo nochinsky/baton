@@ -12,6 +12,7 @@ Early work in progress: see [docs/design.md](docs/design.md) for where it's goin
 ```sh
 baton                       # start your lead agent, interactive, in this terminal
 baton --as codex            # ...or another one, for this session
+baton -- --resume           # pass arguments to the lead's CLI (here: resume a conversation)
 ```
 
 The lead is your usual agent CLI, as always, told how to hand work to the others. It (or you)
@@ -23,6 +24,7 @@ baton write --task SPEC.md --repo ~/src/app            # edits in a worktree + b
 baton write --task SPEC.md --repo ~/src/app --review   # ...and a cross-review right after
 baton diff ID                                          # review it
 baton review ID                                        # a second worker reviews the diff
+baton review --changes --task NOTE.md                  # ...or reviews your own uncommitted work
 baton apply ID                                         # into your working copy, uncommitted
 baton list / show ID / workers / doctor
 ```

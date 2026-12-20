@@ -41,8 +41,15 @@ func cmdGuide(cfg config.Config, args []string) error {
 // cmdLead starts the lead: the chosen worker's CLI as an interactive session in this
 // terminal, already told it is the lead and how to use the workers. baton replaces
 // itself with the CLI; the lead is NOT sandboxed — it is the user's own session, with
-// the CLI's own permission prompts.
+// the CLI's own permission prompts. Everything after `--` in args goes to the CLI
+// unchanged, appended after the adapter's own arguments (Main has already rewritten a
+// leading `baton -- ARGS` to `baton lead -- ARGS`).
 func cmdLead(cfg config.Config, args []string) error {
+	var passThrough []string
+	if i := slices.Index(args, "--"); i >= 0 {
+		passThrough = args[i+1:]
+		args = args[:i]
+	}
 	fs := flag.NewFlagSet("baton lead", flag.ContinueOnError)
 	as := fs.String("as", "", "worker to start as the lead for this session")
 	if err := flags(fs, args); err != nil {
@@ -79,6 +86,8 @@ func cmdLead(cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
+	// The arguments after `--` go last, after the adapter's own, unchanged.
+	argv = append(argv, passThrough...)
 	command := w.Command
 	if command == "" {
 		command = a.Name()

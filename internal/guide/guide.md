@@ -72,6 +72,7 @@ baton write --task SPEC.md --repo REPO [--to W]       # prints the result and re
 baton write ... --review [--by W]                     # and a cross-review right after
 baton diff ID                                         # the full diff of a write run
 baton review ID [--by W]                              # a second worker reviews it
+baton review --changes [--task NOTE.md] [--by W]      # a second worker reviews YOUR changes
 baton write --continue ID --task MORE.md              # another round, same worktree
 baton apply ID                                        # into the working copy, uncommitted
 baton clean ID                                        # throw it away
@@ -91,6 +92,15 @@ The report is claims, not facts.
 3. Decide: small fixes, edit the worktree yourself; larger misses, `write --continue` (at
    most twice, then finish it yourself); good, `baton apply ID`; not worth it, `baton clean`.
 A reviewer's verdict (ship, fix first, rethink) is another opinion to check, not an order.
+
+## Reviewing your own changes
+
+Before you tell the user a code change you made yourself is done, have another vendor look
+at it: `baton review --changes --task NOTE.md` in the repo, where NOTE.md says in two or
+three lines what the change is for. It reviews the files as they are now against the last
+commit, new files included (`--base REF` to include commits too). Check each finding against the code: fix the ones that hold, and
+tell the user in one line why you rejected the others. Skip it for trivial edits and for
+changes that only apply a worker's run you already reviewed.
 
 ## When something fails
 

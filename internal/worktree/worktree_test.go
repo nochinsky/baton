@@ -1,10 +1,12 @@
 package worktree
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -611,4 +613,131 @@ func TestCleanReportsFailures(t *testing.T) {
 			t.Errorf("cleaned: %q", res.Cleaned)
 		}
 	})
+}
+
+// TestWorkingChange builds a repo with a staged edit, an unstaged edit, a deletion, an
+// untracked file and an ignored file, and checks the Change against HEAD and HEAD~1: the
+// changed files, the diff, and that the user's index and working tree are untouched.
+func TestWorkingChange(t *testing.T) {
+	repo := newRepo(t) // a.txt "one\n" committed
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".gitignore", "ignored.txt\n")
+	write("b.txt", "bee\n")
+	write("c.txt", "see\n")
+	write("r.txt", "are\n")
+	commitAll(t, repo, "add b, c, r, gitignore")
+	// a staged edit
+	write("b.txt", "bee\nstaged\n")
+	git(t, repo, "add", "b.txt")
+	// an unstaged edit
+	write("a.txt", "one\nunstaged\n")
+	// a deletion
+	if err := os.Remove(filepath.Join(repo, "c.txt")); err != nil {
+		t.Fatal(err)
+	}
+	// an untracked file and an ignored one
+	write("new.txt", "new\n")
+	write("ignored.txt", "ignored\n")
+	statusBefore := git(t, repo, "status", "--porcelain")
+	cachedBefore := git(t, repo, "diff", "--cached")
+
+	ch, err := WorkingChange(repo, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := ch.Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a.txt", "b.txt", "c.txt", "new.txt"}; !slices.Equal(files, want) {
+		t.Errorf("files %v, want %v", files, want)
+	}
+	diff, err := ch.Diff()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"+staged", "+unstaged", "deleted file", "+new"} {
+		if !strings.Contains(string(diff), want) {
+			t.Errorf("diff lacks %q:\n%s", want, diff)
+		}
+	}
+	if strings.Contains(string(diff), "ignored") {
+		t.Errorf("the ignored file is in the diff:\n%s", diff)
+	}
+	// a paths-limited diff shows only those paths
+	limited, err := ch.DiffPaths([]string{"a.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(limited), "+unstaged") || strings.Contains(string(limited), "+staged") {
+		t.Errorf("DiffPaths([a.txt]):\n%s", limited)
+	}
+	if d, err := ch.DiffPaths(nil); err != nil || len(d) != 0 {
+		t.Errorf("DiffPaths(nil) = %q, %v; want empty", d, err)
+	}
+	// the user's index and working tree are untouched
+	if got := git(t, repo, "status", "--porcelain"); got != statusBefore {
+		t.Errorf("status changed:\nbefore %q\nafter  %q", statusBefore, got)
+	}
+	if got := git(t, repo, "diff", "--cached"); got != cachedBefore {
+		t.Errorf("the cached diff changed:\nbefore %q\nafter  %q", cachedBefore, got)
+	}
+	// against HEAD~1 the last commit's change is included too (c.txt was added by it
+	// and deleted in the working tree, so it nets out)
+	ch2, err := WorkingChange(repo, "HEAD~1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files2, err := ch2.Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".gitignore", "a.txt", "b.txt", "new.txt"} {
+		if !slices.Contains(files2, name) {
+			t.Errorf("files against HEAD~1 %v lack %s", files2, name)
+		}
+	}
+	if slices.Contains(files2, "c.txt") {
+		t.Errorf("files against HEAD~1 %v list c.txt, which nets out", files2)
+	}
+	// a rename of an unmodified file shows as two paths in Files and as a pair in Renames
+	if err := os.Rename(filepath.Join(repo, "r.txt"), filepath.Join(repo, "z.txt")); err != nil {
+		t.Fatal(err)
+	}
+	ch3, err := WorkingChange(repo, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files3, err := ch3.Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(files3, "r.txt") || !slices.Contains(files3, "z.txt") {
+		t.Errorf("files with a rename %v, want both sides", files3)
+	}
+	pairs, err := ch3.Renames()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(pairs, [2]string{"r.txt", "z.txt"}) {
+		t.Errorf("renames %v, want the r.txt → z.txt pair", pairs)
+	}
+	// a clean repo has no change against HEAD
+	clean := newRepo(t)
+	chClean, err := WorkingChange(clean, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := chClean.Diff()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bytes.TrimSpace(d)) != 0 {
+		t.Errorf("clean repo diff: %q", d)
+	}
 }

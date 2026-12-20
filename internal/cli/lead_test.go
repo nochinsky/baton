@@ -381,3 +381,63 @@ func TestLeadExecError(t *testing.T) {
 		t.Errorf("code %d, stderr %s", code, stderr)
 	}
 }
+
+// TestLeadPassThroughArgs: everything after `--` is appended to the lead CLI's argv,
+// after the adapter's own arguments, unchanged; without `--` a positional argument is
+// still a usage error.
+func TestLeadPassThroughArgs(t *testing.T) {
+	_, bin := setupLead(t, `
+[[worker]]
+name = "mistral"
+cli = "vibe"
+
+[[worker]]
+name = "claude"
+cli = "claude"
+`, "vibe", "claude")
+	// baton -- --resume x: plain baton with `--` starts the lead with the args
+	call := captureExecLead(t)
+	_, stderr, code := runMain(t, "--", "--resume", "x")
+	if code != 0 {
+		t.Fatalf("baton -- --resume x: code %d, stderr %s", code, stderr)
+	}
+	if call.path != filepath.Join(bin, "vibe") {
+		t.Errorf("path %q, want the default lead's CLI", call.path)
+	}
+	// the adapter's own arguments first (vibe's --agent baton-lead), the pass-through last
+	if len(call.argv) < 4 || call.argv[0] != "vibe" || call.argv[1] != "--agent" || call.argv[2] != "baton-lead" {
+		t.Errorf("argv: %q", call.argv)
+	}
+	if got := call.argv[len(call.argv)-2:]; !reflect.DeepEqual(got, []string{"--resume", "x"}) {
+		t.Errorf("the pass-through args are not last, unchanged: %q", call.argv)
+	}
+	// baton --as W -- -c: the --as rewrite lets `--` through
+	call2 := captureExecLead(t)
+	_, stderr, code = runMain(t, "--as", "claude", "--", "-c")
+	if code != 0 {
+		t.Fatalf("baton --as claude -- -c: code %d, stderr %s", code, stderr)
+	}
+	if call2.path != filepath.Join(bin, "claude") {
+		t.Errorf("path %q, want --as's CLI", call2.path)
+	}
+	if got := call2.argv[len(call2.argv)-1:]; !reflect.DeepEqual(got, []string{"-c"}) {
+		t.Errorf("the pass-through arg is not last: %q", call2.argv)
+	}
+	// baton lead --as W -- -c is the same
+	call3 := captureExecLead(t)
+	_, stderr, code = runMain(t, "lead", "--as", "claude", "--", "-c")
+	if code != 0 {
+		t.Fatalf("baton lead --as claude -- -c: code %d, stderr %s", code, stderr)
+	}
+	if call3.path != filepath.Join(bin, "claude") || call3.argv[len(call3.argv)-1] != "-c" {
+		t.Errorf("path %q argv %q", call3.path, call3.argv)
+	}
+	// without `--`, a positional argument is still an error
+	if _, _, code := runMain(t, "lead", "extra"); code != 2 {
+		t.Errorf("lead extra: code %d, want 2", code)
+	}
+	// and so is a positional before the `--`
+	if _, _, code := runMain(t, "lead", "extra", "--", "-c"); code != 2 {
+		t.Errorf("lead extra -- -c: code %d, want 2", code)
+	}
+}

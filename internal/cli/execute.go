@@ -23,12 +23,14 @@ import (
 	"github.com/nochinsky/baton/internal/worktree"
 )
 
-// limits are the default budgets per mode, as vibe-task's LIMITS: max turns, max tokens,
-// seconds. A review runs with explore's budgets.
+// limits are the default budgets per mode: max turns, max tokens, seconds. The token cap
+// only reaches CLIs that take one (Vibe), and Vibe counts every turn's whole input,
+// cached context included, so a real task uses millions: vibe-task's 1.5M/4M stopped
+// reviews of a large diff and larger write runs half-way.
 var limits = map[types.Mode][3]int{
-	types.ModeExplore: {60, 1_500_000, 540},
-	types.ModeWrite:   {100, 4_000_000, 1800},
-	types.ModeReview:  {60, 1_500_000, 540},
+	types.ModeExplore: {80, 5_000_000, 900},
+	types.ModeWrite:   {300, 30_000_000, 3000},
+	types.ModeReview:  {100, 8_000_000, 1200},
 }
 
 // explorePreamble is vibe-task's EXPLORE_PREAMBLE, with "(Claude)" replaced.
