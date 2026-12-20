@@ -25,6 +25,7 @@ var hiddenDirs = []string{
 var hiddenFiles = []string{
 	".claude/.credentials.json", ".git-credentials", ".netrc", ".vibe/.env",
 	".config/git/credentials", ".npmrc", ".pypirc", ".cargo/credentials.toml",
+	".gemini/oauth_creds.json", // Gemini CLI's Google sign-in; agy uses the keyring instead
 }
 
 // dropped reports whether the environment variable name looks like a secret, belongs
