@@ -47,6 +47,17 @@ func TestClaudeArgv(t *testing.T) {
 			t.Errorf("write argv has %s: %q", bad, got)
 		}
 	}
+	// thinking "off" means no --effort flag: Claude Code's --effort has no off value
+	// (vibe's --thinking does, and passes it through)
+	got, _ = (claude{}).Argv(Run{PromptFile: "p", Workdir: "w", MaxTurns: 1, MaxTokens: 2, TimeLimit: 3, OutputDir: "o", Thinking: "off"})
+	if slices.Contains(got, "--effort") {
+		t.Errorf("thinking off passed --effort: %q", got)
+	}
+	// the worker's extra args are appended last, after baton's own flags
+	got, _ = (claude{}).Argv(Run{PromptFile: "p", Workdir: "w", MaxTurns: 1, MaxTokens: 2, TimeLimit: 3, OutputDir: "o", Args: []string{"--extra", "x"}})
+	if len(got) < 2 || got[len(got)-2] != "--extra" || got[len(got)-1] != "x" {
+		t.Errorf("args not appended last: %q", got)
+	}
 }
 
 // claudeJSON builds the stdout of a claude run.
@@ -168,19 +179,25 @@ func TestClaudeOutcomeFailed(t *testing.T) {
 func TestClaudeSandboxNeeds(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	rw, err := (claude{}).SandboxRW()
-	if err != nil || len(rw) != 1 || rw[0] != filepath.Join(home, ".claude", ".credentials.json") {
-		t.Fatalf("rw: %v %v", rw, err)
+	needs, err := (claude{}).Sandbox(Run{OutputDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(needs.RW) != 1 || needs.RW[0] != filepath.Join(home, ".claude", ".credentials.json") {
+		t.Fatalf("rw: %v", needs.RW)
 	}
 	// the credentials file is not created: a missing one is skipped by the sandbox
-	if _, err := os.Stat(rw[0]); !os.IsNotExist(err) {
+	if _, err := os.Stat(needs.RW[0]); !os.IsNotExist(err) {
 		t.Errorf("credentials file created: %v", err)
 	}
-	if env := (claude{}).SandboxEnv(); env["MISTRAL_AUTOREVIEW"] != "0" {
-		t.Errorf("env: %v", env)
+	if needs.Env["MISTRAL_AUTOREVIEW"] != "0" {
+		t.Errorf("env: %v", needs.Env)
 	}
-	if (claude{}).SandboxBus() {
+	if needs.Bus {
 		t.Error("claude must not get the session bus: it would reach the unlocked keyring")
+	}
+	if len(needs.Mounts) != 0 {
+		t.Errorf("mounts: %v", needs.Mounts)
 	}
 	if (claude{}).Name() != "claude" {
 		t.Errorf("name: %q", (claude{}).Name())

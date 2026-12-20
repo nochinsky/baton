@@ -108,7 +108,8 @@ type attemptResult struct {
 	outcome  adapter.Outcome
 	code     int
 	stdout   string
-	deadline bool // baton's own time limit fired
+	seconds  float64 // running time, from after the slot was acquired to the exit
+	deadline bool    // baton's own time limit fired
 }
 
 // timeLimitStatus is the status of a run baton's own deadline killed: "timed out", or
@@ -156,10 +157,6 @@ func runWorker(req runRequest) (string, error) {
 	if command == "" {
 		command = req.adapter.Name()
 	}
-	extraRW, err := req.adapter.SandboxRW()
-	if err != nil {
-		return "", err
-	}
 	stderrLog := filepath.Join(d, fmt.Sprintf("stderr-%d.log", rnd))
 
 	// attempt runs the worker once, with its export in exportDir, and parses the outcome.
@@ -168,7 +165,7 @@ func runWorker(req runRequest) (string, error) {
 		if err := os.Mkdir(exportDir, 0o755); err != nil {
 			return result, err
 		}
-		argv, promptStdin := req.adapter.Argv(adapter.Run{
+		adapterRun := adapter.Run{
 			PromptFile: promptFile,
 			Workdir:    req.workdir,
 			ReadOnly:   req.mode == "explore" || req.mode == "review",
@@ -179,9 +176,15 @@ func runWorker(req runRequest) (string, error) {
 			Thinking:   thinking,
 			OutputDir:  exportDir,
 			AddDirs:    req.addDirs,
-		})
+			Args:       req.worker.Args,
+		}
+		argv, promptStdin := req.adapter.Argv(adapterRun)
+		needs, err := req.adapter.Sandbox(adapterRun)
+		if err != nil {
+			return result, err
+		}
 		rw := append(slices.Clone(req.rw), exportDir)
-		full, env, cleanup, err := sandboxCommand(req.workdir, rw, extraRW, req.adapter.SandboxEnv(), req.adapter.SandboxBus(), append([]string{command}, argv...))
+		full, env, cleanup, err := sandboxCommand(req.workdir, rw, needs, append([]string{command}, argv...))
 		if err != nil {
 			return result, err
 		}
@@ -198,9 +201,13 @@ func runWorker(req runRequest) (string, error) {
 		if err != nil {
 			return result, err
 		}
+		// The slot is released on every return below, early ones included: a held slot
+		// would make the worker's next run in this process wait out the slot timeout.
+		defer slot.Release()
 		// Baton enforces the time limit itself: at limit + grace it SIGTERMs the
 		// worker, and Go SIGKILLs it if it is still alive WaitDelay later. The
 		// clock starts when the worker starts, not when it queued for a slot.
+		started := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(seconds)*time.Second+timeLimitGrace)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, full[0], full[1:]...)
@@ -221,7 +228,7 @@ func runWorker(req runRequest) (string, error) {
 		cmd.Stdout = &out
 		cmd.Stderr = errFile
 		runErr := cmd.Run()
-		slot.Release()
+		result.seconds = time.Since(started).Seconds()
 		result.deadline = ctx.Err() != nil
 		result.code = 0
 		if runErr != nil {
@@ -250,12 +257,12 @@ func runWorker(req runRequest) (string, error) {
 		return result, nil
 	}
 
-	started := time.Now()
 	first, err := attempt(filepath.Join(d, fmt.Sprintf("export-%d", rnd)))
 	if err != nil {
 		return "", err
 	}
 	final := first
+	running := first.seconds
 	if first.outcome.Transient {
 		// A transient failure (e.g. the OS keyring timed out): wait, then run the
 		// same round once more in a fresh export dir. The second outcome is final.
@@ -264,6 +271,7 @@ func runWorker(req runRequest) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		running += final.seconds
 	}
 	// report.md holds the outcome's report (for claude the result field of its JSON
 	// stdout, not the raw stdout, which stdout-N.log keeps).
@@ -279,7 +287,9 @@ func runWorker(req runRequest) (string, error) {
 	req.res.Rounds = rnd
 	req.res.Status = final.outcome.Status
 	req.res.Exit = final.code
-	req.res.Seconds = int(math.Round(time.Since(started).Seconds()))
+	// Seconds sums the attempts' running times: the wait for a slot and the wait
+	// before a retry are not running time.
+	req.res.Seconds = int(math.Round(running))
 	req.res.Usage = final.outcome.Usage
 	req.res.Report = filepath.Join(d, "report.md")
 	if final.outcome.Status == "failed" {
@@ -427,6 +437,9 @@ func cmdWrite(cfg config.Config, args []string) error {
 	if !worktree.HasCommits(repo) {
 		return fmt.Errorf("%s has no commits yet; commit something first", repo)
 	}
+	if err := checkReviewer(cfg, w, *reviewFlag, *byFlag); err != nil {
+		return err
+	}
 	ad, err := adapter.For(w.CLI)
 	if err != nil {
 		return err
@@ -494,6 +507,9 @@ func continueWrite(cfg config.Config, b *budget, id string, task []byte, review 
 	// worker since the first round.
 	if worktree.OptedOut(res.Repo, w.Name) {
 		return fmt.Errorf("%s opted out of %s (git config baton.%s false)", res.Repo, w.Name, w.Name)
+	}
+	if err := checkReviewer(cfg, w, review, by); err != nil {
+		return err
 	}
 	ad, err := adapter.For(w.CLI)
 	if err != nil {

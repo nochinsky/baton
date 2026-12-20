@@ -16,13 +16,14 @@ import (
 
 // Worker is one [[worker]] entry: a named CLI plus its defaults.
 type Worker struct {
-	Name     string `toml:"name"`
-	CLI      string `toml:"cli"`
-	Model    string `toml:"model"`
-	Thinking string `toml:"thinking"`
-	Tier     string `toml:"tier"`
-	Parallel int    `toml:"parallel"`
-	Command  string `toml:"command"` // optional path to the CLI binary; default the adapter's name on PATH
+	Name     string   `toml:"name"`
+	CLI      string   `toml:"cli"`
+	Model    string   `toml:"model"`
+	Thinking string   `toml:"thinking"`
+	Tier     string   `toml:"tier"`
+	Parallel int      `toml:"parallel"`
+	Command  string   `toml:"command"` // optional path to the CLI binary; default the adapter's name on PATH
+	Args     []string `toml:"args"`    // extra arguments for the CLI, placed where the adapter documents
 }
 
 // Config is baton's configuration.

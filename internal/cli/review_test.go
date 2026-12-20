@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nochinsky/baton/internal/adapter"
 	"github.com/nochinsky/baton/internal/config"
 	"github.com/nochinsky/baton/internal/run"
 	"github.com/nochinsky/baton/internal/worktree"
@@ -17,8 +18,9 @@ import (
 
 // setupReview points the state, config and home dirs at temp dirs, configures two
 // workers — mistral (vibe) first, then claude (claude) — both played by the test binary
-// (BATON_FAKE_BY_ARGV tells the fakes apart by their adapter's argv), and replaces the
-// sandbox with a pass-through. It returns the state dir and a fresh repo.
+// (each worker's command is a symlink named after its CLI, so TestMain tells them
+// apart), and replaces the sandbox with a pass-through. It returns the state dir and a
+// fresh repo.
 func setupReview(t *testing.T) (stateDir, repo string) {
 	t.Helper()
 	stateDir = t.TempDir()
@@ -26,20 +28,19 @@ func setupReview(t *testing.T) (stateDir, repo string) {
 	t.Setenv("XDG_STATE_HOME", stateDir)
 	t.Setenv("XDG_CONFIG_HOME", configHome)
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("BATON_FAKE_BY_ARGV", "1")
 	cfgDir := filepath.Join(configHome, "baton")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	toml := fmt.Sprintf("[[worker]]\nname = \"mistral\"\ncli = \"vibe\"\ncommand = %q\nparallel = 2\n\n[[worker]]\nname = \"claude\"\ncli = \"claude\"\ncommand = %q\nparallel = 2\n",
-		os.Args[0], os.Args[0])
+		fakeCLICommand(t, "vibe"), fakeCLICommand(t, "claude"))
 	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	old := sandboxCommand
-	sandboxCommand = func(workdir string, rw, extraRW []string, setEnv map[string]string, bus bool, argv []string) ([]string, []string, func(), error) {
+	sandboxCommand = func(workdir string, rw []string, needs adapter.Needs, argv []string) ([]string, []string, func(), error) {
 		env := os.Environ()
-		for k, v := range setEnv {
+		for k, v := range needs.Env {
 			env = append(env, k+"="+v)
 		}
 		return argv, env, func() {}, nil
@@ -496,5 +497,29 @@ func TestReviewOptOut(t *testing.T) {
 	_, stderr, code := runMain(t, "review", authorID)
 	if code == 0 || !strings.Contains(stderr, "opted out") {
 		t.Errorf("review with an opted-out reviewer: code %d, stderr %s", code, stderr)
+	}
+}
+
+// TestWriteReviewNoReviewer is milestone 4a fix 4: write --review with no possible
+// reviewer (one worker only, and no --by) fails before the write starts, not after the
+// write has been done and saved.
+func TestWriteReviewNoReviewer(t *testing.T) {
+	state := setup(t) // one worker only
+	repo := newRepo(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Add a feature\nImplement it.\n")
+	_, stderr, code := runMain(t, "write", "--task", task, "--repo", repo, "--review")
+	if code == 0 || !strings.Contains(stderr, "second worker") {
+		t.Errorf("write --review with no reviewer: code %d, stderr %s", code, stderr)
+	}
+	// nothing was started: no run, no worktree, no branch
+	if ids := runIDs(t, state); len(ids) != 0 {
+		t.Errorf("runs created despite the missing reviewer: %v", ids)
+	}
+	if out := gitCmd(t, repo, "branch", "--list", "baton/*"); strings.TrimSpace(out) != "" {
+		t.Errorf("branch created despite the missing reviewer: %q", out)
+	}
+	if out := gitCmd(t, repo, "worktree", "list", "--porcelain"); strings.Count(out, "worktree ") != 1 {
+		t.Errorf("worktree created despite the missing reviewer:\n%s", out)
 	}
 }

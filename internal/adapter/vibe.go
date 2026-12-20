@@ -11,10 +11,13 @@ import (
 // vibe is the Mistral Vibe CLI adapter.
 type vibe struct{}
 
+func init() { register("vibe", vibe{}) }
+
 func (vibe) Name() string { return "vibe" }
 
 // Argv builds the vibe argv for a run, as vibe-task's run_vibe did; the prompt goes in
-// --prompt-file, not on stdin.
+// --prompt-file, not on stdin. The worker's extra Args are appended last, after
+// baton's own flags.
 func (vibe) Argv(r Run) ([]string, bool) {
 	argv := []string{
 		"--prompt-file", r.PromptFile,
@@ -38,30 +41,27 @@ func (vibe) Argv(r Run) ([]string, bool) {
 	if r.Thinking != "" {
 		argv = append(argv, "--thinking", r.Thinking)
 	}
-	return argv, false
+	return append(argv, r.Args...), false
 }
 
-// SandboxRW is vibe's log dir, which the sandbox binds writable.
-func (vibe) SandboxRW() ([]string, error) {
+// Sandbox is vibe's log dir, bound writable, with session logging turned off (the
+// run's report is the record) and the session bus on: vibe reads its Mistral sign-in
+// from the OS keyring over the bus.
+func (vibe) Sandbox(r Run) (Needs, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, err
+		return Needs{}, err
 	}
 	dir := filepath.Join(home, ".vibe", "logs")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
+		return Needs{}, err
 	}
-	return []string{dir}, nil
+	return Needs{
+		RW:  []string{dir},
+		Env: map[string]string{"VIBE_SESSION_LOGGING__ENABLED": "false"},
+		Bus: true,
+	}, nil
 }
-
-// SandboxEnv turns vibe's session logging off: the run's report is the record.
-func (vibe) SandboxEnv() map[string]string {
-	return map[string]string{"VIBE_SESSION_LOGGING__ENABLED": "false"}
-}
-
-// SandboxBus is true: vibe reads its Mistral sign-in from the OS keyring over the
-// session bus.
-func (vibe) SandboxBus() bool { return true }
 
 // ParseOutcome reads a vibe run's outcome, as vibe-task's run_vibe computed it: the
 // report is stdout trimmed; the status comes from the last STATUS line, else from the

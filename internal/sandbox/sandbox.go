@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/nochinsky/baton/internal/adapter"
 )
 
 // hiddenDirs are tmpfs-hidden when they exist: SSH/GPG keys, cloud and browser profiles.
@@ -25,8 +27,9 @@ var hiddenFiles = []string{
 	".config/git/credentials", ".npmrc", ".pypirc", ".cargo/credentials.toml",
 }
 
-// dropped reports whether the environment variable name looks like a secret or belongs
-// to the coordinator's own tooling, as vibe-readonly's case patterns did.
+// dropped reports whether the environment variable name looks like a secret, belongs
+// to the coordinator's own tooling, or would let the worker open a window on the
+// user's desktop, as vibe-readonly's case patterns did.
 func dropped(name string) bool {
 	if strings.HasPrefix(name, "CLAUDE") {
 		return true
@@ -36,19 +39,31 @@ func dropped(name string) bool {
 			return true
 		}
 	}
-	return name == "SSH_AUTH_SOCK" || name == "GPG_AGENT_INFO"
+	if name == "SSH_AUTH_SOCK" || name == "GPG_AGENT_INFO" {
+		return true
+	}
+	// No worker ever gets a display: a CLI that can't find its sign-in may try to open
+	// a browser, which inside the read-only sandbox pops up a broken window on the
+	// user's desktop.
+	switch name {
+	case "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY":
+		return true
+	}
+	return false
 }
 
 // Command builds the bubblewrap argv and environment for running argv (the worker CLI
 // and its args) in the sandbox, with the working directory set to workdir inside it. rw
-// are the run's writable paths (they must exist: a missing one is an error), extraRW the
-// adapter's own (files or directories; a missing one is skipped, as in the script, and a
-// listed path is not masked by the hidden lists below), setEnv the environment to set
-// for the worker, and bus whether the adapter needs the session D-Bus bound (only when
-// the socket exists: binding a missing one fails bwrap). It returns the argv to exec,
-// the environment to run it with, and a cleanup function that removes the private temp
-// dir.
-func Command(workdir string, rw, extraRW []string, setEnv map[string]string, bus bool, argv []string) (full []string, env []string, cleanup func(), err error) {
+// are the run's writable paths (they must exist: a missing one is an error) and needs
+// is what the adapter says the CLI needs for this run: its own writable paths (files or
+// directories; a missing one is skipped, as in the script, and a listed path is not
+// masked by the hidden lists below), mounts of host paths at another path (emitted
+// after the run's own writable binds, which the mount's destination lives inside; a
+// missing source is skipped), the environment to set, and whether the session D-Bus is
+// bound (only when the socket exists: binding a missing one fails bwrap). It returns
+// the argv to exec, the environment to run it with, and a cleanup function that removes
+// the private temp dir.
+func Command(workdir string, rw []string, needs adapter.Needs, argv []string) (full []string, env []string, cleanup func(), err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, nil, nil, err
@@ -79,15 +94,15 @@ func Command(workdir string, rw, extraRW []string, setEnv map[string]string, bus
 	// The session bus only when the adapter asked for it and the socket exists: the bus
 	// reaches the unlocked keyring, and binding a missing socket fails bwrap.
 	busSock := filepath.Join(runDir, "bus")
-	if bus {
+	if needs.Bus {
 		if _, err := os.Stat(busSock); err == nil {
 			full = append(full, "--bind", busSock, busSock)
 		}
 	}
 	// A path the adapter asks for writable must not be masked by the hidden lists:
 	// a later bind would otherwise bind the mask (/dev/null or the tmpfs) over itself.
-	adapterPath := make(map[string]bool, len(extraRW))
-	for _, p := range extraRW {
+	adapterPath := make(map[string]bool, len(needs.RW))
+	for _, p := range needs.RW {
 		adapterPath[p] = true
 	}
 	for _, d := range hiddenDirs {
@@ -108,7 +123,7 @@ func Command(workdir string, rw, extraRW []string, setEnv map[string]string, bus
 			full = append(full, "--ro-bind", "/dev/null", p)
 		}
 	}
-	for _, p := range extraRW {
+	for _, p := range needs.RW {
 		// bwrap --bind works for files and directories alike; missing ones are skipped.
 		if _, err := os.Stat(p); err == nil {
 			full = append(full, "--bind", p, p)
@@ -135,22 +150,37 @@ func Command(workdir string, rw, extraRW []string, setEnv map[string]string, bus
 			full = append(full, "--ro-bind", gitFile, gitFile)
 		}
 	}
+	// The adapter's mounts come after all the writable binds above: a mount's
+	// destination lives inside one of them (the run's export dir), and an earlier bind
+	// would cover it. Read-only unless the mount says RW; a missing source is skipped.
+	for _, m := range needs.Mounts {
+		if _, err := os.Stat(m.Src); err != nil {
+			continue
+		}
+		if m.RW {
+			full = append(full, "--bind", m.Src, m.Dst)
+		} else {
+			full = append(full, "--ro-bind", m.Src, m.Dst)
+		}
+	}
 	if workdir != "" {
 		full = append(full, "--chdir", workdir)
 	}
 	full = append(full, "--die-with-parent", "--")
 	full = append(full, argv...)
 
-	// The environment: the parent's, minus secret-looking names and the ones set here,
-	// then the set names in sorted order: the private TMPDIR and caches and the
+	// The environment: the parent's, minus secret-looking names, the display variables
+	// and the ones set here, then the set names in sorted order: the private TMPDIR and
+	// caches, BROWSER=false (no worker opens a browser on the user's desktop) and the
 	// adapter's own.
 	set := map[string]string{
+		"BROWSER":                 "false",
 		"PYTHONDONTWRITEBYTECODE": "1",
 		"TMPDIR":                  priv,
 		"XDG_CACHE_HOME":          filepath.Join(priv, "cache"),
 		"npm_config_cache":        filepath.Join(priv, "npm"),
 	}
-	for k, v := range setEnv {
+	for k, v := range needs.Env {
 		set[k] = v
 	}
 	for _, e := range os.Environ() {

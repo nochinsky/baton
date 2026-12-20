@@ -113,7 +113,7 @@ func TestValidation(t *testing.T) {
 		"bad name":     "[[worker]]\nname = \"Mistral\"\ncli = \"vibe\"\n",
 		"empty name":   "[[worker]]\ncli = \"vibe\"\n",
 		"duplicate":    "[[worker]]\nname = \"a\"\ncli = \"vibe\"\n[[worker]]\nname = \"a\"\ncli = \"vibe\"\n",
-		"unknown cli":  "[[worker]]\nname = \"a\"\ncli = \"codex\"\n",
+		"unknown cli":  "[[worker]]\nname = \"a\"\ncli = \"nope\"\n",
 		"bad tier":     "[[worker]]\nname = \"a\"\ncli = \"vibe\"\ntier = \"plenty\"\n",
 		"bad parallel": "[[worker]]\nname = \"a\"\ncli = \"vibe\"\nparallel = -1\n",
 		"no workers":   "title = \"x\"\n",

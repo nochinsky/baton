@@ -173,7 +173,11 @@ func cmdWorkers(cfg config.Config, args []string) error {
 		if model == "" {
 			model = "-"
 		}
-		fmt.Printf("%-16s %-8s %-24s %-8s %d\n", w.Name, w.CLI, model, w.Tier, w.Parallel)
+		extra := strings.Join(w.Args, " ")
+		if extra == "" {
+			extra = "-"
+		}
+		fmt.Printf("%-16s %-8s %-24s %-8s %d %s\n", w.Name, w.CLI, model, w.Tier, w.Parallel, extra)
 	}
 	return nil
 }

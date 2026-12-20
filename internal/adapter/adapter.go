@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// Run describes one round of work for Argv.
+// Run describes one round of work for Argv and Sandbox.
 type Run struct {
 	PromptFile string   // file with the prompt
 	Workdir    string   // the directory the CLI works in
@@ -23,6 +23,21 @@ type Run struct {
 	Thinking   string   // optional thinking level
 	OutputDir  string   // where the CLI writes its machine-readable export
 	AddDirs    []string // explore: extra readable directories
+	Args       []string // the worker's extra arguments, placed as the adapter documents
+}
+
+// Mount is one host path bound at another path inside the sandbox.
+type Mount struct {
+	Src, Dst string
+	RW       bool // default read-only
+}
+
+// Needs is what a CLI needs inside the sandbox for one run.
+type Needs struct {
+	RW     []string          // host paths (files or dirs) bound writable at the same path; missing ones skipped; never masked by the hidden lists
+	Mounts []Mount           // host paths bound at another path; missing sources skipped
+	Env    map[string]string // environment to set (overrides the sandbox's own TMPDIR, XDG_CACHE_HOME, ...)
+	Bus    bool              // the D-Bus session bus (keyring sign-in)
 }
 
 // Usage is a run's token usage, as the CLI's export reported it. Fields the CLI did
@@ -53,24 +68,29 @@ type Adapter interface {
 	// prompt goes on the command's stdin (a prompt can be too long for one argv string)
 	// rather than in an argv flag.
 	Argv(r Run) (argv []string, promptStdin bool)
-	// SandboxRW returns extra paths the CLI needs writable inside the sandbox: files or
-	// directories, created by the adapter when the CLI needs them to exist. Missing ones
-	// are skipped, and a listed path is not masked by the sandbox's hidden lists.
-	SandboxRW() ([]string, error)
-	// SandboxEnv returns extra environment to set for the CLI inside the sandbox.
-	SandboxEnv() map[string]string
-	// SandboxBus reports whether the CLI needs the session D-Bus inside the sandbox.
-	// The bus reaches the unlocked keyring (org.freedesktop.secrets), so only a CLI
-	// that needs it gets it: vibe's Mistral sign-in lives in the keyring.
-	SandboxBus() bool
+	// Sandbox returns the CLI's needs for run r (r.OutputDir exists and is writable).
+	// It may create directories under r.OutputDir.
+	Sandbox(r Run) (Needs, error)
 	// ParseOutcome reads the exit code, stdout, export dir and stderr log into an
 	// Outcome.
 	ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome
 }
 
-var adapters = map[string]Adapter{
-	"vibe":   vibe{},
-	"claude": claude{},
+// adapters holds the registered adapters by cli name. Each adapter file registers
+// itself from its own init(), so adding an adapter means adding files only.
+var adapters = map[string]Adapter{}
+
+// register adds an adapter under its cli name; adapter files call it from init().
+func register(name string, a Adapter) { adapters[name] = a }
+
+// Names returns the registered cli names, sorted.
+func Names() []string {
+	names := make([]string, 0, len(adapters))
+	for name := range adapters {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // For returns the adapter for a cli name from the config.
@@ -78,12 +98,7 @@ func For(cli string) (Adapter, error) {
 	if a, ok := adapters[cli]; ok {
 		return a, nil
 	}
-	var known []string
-	for name := range adapters {
-		known = append(known, name)
-	}
-	sort.Strings(known)
-	return nil, fmt.Errorf("unknown cli %q (known: %s)", cli, strings.Join(known, ", "))
+	return nil, fmt.Errorf("unknown cli %q (known: %s)", cli, strings.Join(Names(), ", "))
 }
 
 // statusRE matches a report's STATUS line, as the preambles ask for: STATUS: done,

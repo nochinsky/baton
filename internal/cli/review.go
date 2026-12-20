@@ -87,6 +87,18 @@ func pickReviewer(cfg config.Config, authorName, authorCLI, by string) (config.W
 	return config.Worker{}, fmt.Errorf("review needs a second worker")
 }
 
+// checkReviewer fails up front when --review has no possible reviewer (one worker
+// only, and no --by), so the write doesn't run and get saved only to fail at the
+// review afterwards. The reviewer is picked again when the review runs; the config
+// doesn't change in between, so it is the same worker.
+func checkReviewer(cfg config.Config, author config.Worker, review bool, by string) error {
+	if !review {
+		return nil
+	}
+	_, err := pickReviewer(cfg, author.Name, author.CLI, by)
+	return err
+}
+
 // buildReviewPrompt builds the review prompt: the preamble, the author's task (follow-ups
 // included) and the diff start..commit. A diff over maxInlineDiff is not inlined; files
 // whose paths look like secrets are left out of an inlined diff and named.

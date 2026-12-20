@@ -47,7 +47,7 @@ commands:
   apply ID [--keep]        apply the diff to the working copy, unstaged
   clean ID [--keep-branch] remove the worktree (and the branch)
   list                     recent runs
-  workers                  one line per worker: name, cli, model, tier, parallel
+  workers                  one line per worker: name, cli, model, tier, parallel, args
   doctor                   check the config, git, bwrap and each worker's CLI
 
 budget flags: --id ID --max-turns N --max-tokens N --time-limit SECONDS --model M --thinking L

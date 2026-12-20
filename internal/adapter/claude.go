@@ -12,6 +12,8 @@ import (
 // claude is the Claude Code CLI adapter.
 type claude struct{}
 
+func init() { register("claude", claude{}) }
+
 func (claude) Name() string { return "claude" }
 
 // claudeResult is the single JSON object `claude -p --output-format json` prints.
@@ -33,7 +35,9 @@ type claudeResult struct {
 
 // Argv builds the claude argv for a run. The prompt goes on stdin, not in an argv
 // string: a prompt can be too long for one argv entry. MaxTokens and TimeLimit have no
-// claude flag; baton enforces the time limit itself.
+// claude flag; baton enforces the time limit itself. The worker's extra Args are
+// appended last, after baton's own flags. Thinking "off" means no --effort flag:
+// Claude Code's --effort has no off value (vibe's --thinking does).
 func (claude) Argv(r Run) ([]string, bool) {
 	argv := []string{
 		"-p",
@@ -52,32 +56,28 @@ func (claude) Argv(r Run) ([]string, bool) {
 	if r.Model != "" {
 		argv = append(argv, "--model", r.Model)
 	}
-	if r.Thinking != "" {
+	if r.Thinking != "" && r.Thinking != "off" {
 		argv = append(argv, "--effort", r.Thinking)
 	}
-	return argv, true
+	return append(argv, r.Args...), true
 }
 
-// SandboxRW is the CLI's credentials file, bound writable so claude can refresh its
+// Sandbox is the CLI's credentials file, bound writable so claude can refresh its
 // token. The rest of ~/.claude and ~/.claude.json stay read-only: a writable settings
 // file would let a worker plant hooks or MCP servers that run outside the sandbox
-// later. A missing file is skipped by the sandbox.
-func (claude) SandboxRW() ([]string, error) {
+// later. A missing file is skipped by the sandbox. MISTRAL_AUTOREVIEW keeps the
+// coordinator's autoreview hook from running inside the worker. No session bus: it
+// would let the worker ask the unlocked keyring for any secret.
+func (claude) Sandbox(r Run) (Needs, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, err
+		return Needs{}, err
 	}
-	return []string{filepath.Join(home, ".claude", ".credentials.json")}, nil
+	return Needs{
+		RW:  []string{filepath.Join(home, ".claude", ".credentials.json")},
+		Env: map[string]string{"MISTRAL_AUTOREVIEW": "0"},
+	}, nil
 }
-
-// SandboxEnv keeps the coordinator's autoreview hook from running inside the worker.
-func (claude) SandboxEnv() map[string]string {
-	return map[string]string{"MISTRAL_AUTOREVIEW": "0"}
-}
-
-// SandboxBus is false: claude needs no session bus, and the bus would let the worker
-// ask the unlocked keyring for any secret.
-func (claude) SandboxBus() bool { return false }
 
 // ParseOutcome reads a claude run's outcome from stdout, the single JSON object
 // --output-format json prints: the report is its result field and the status comes from

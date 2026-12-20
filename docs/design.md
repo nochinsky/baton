@@ -49,7 +49,7 @@ thinking level, tier and how many may run at once. Two workers can use the same 
 Vibe pointed at a llama.cpp server, `mistral` is Vibe on Mistral's servers.
 
 ```toml
-lead = "claude"               # who `baton lead` starts (default: the first worker)
+lead = "claude"               # milestone 5: who `baton lead` starts (default: the first worker)
 
 [[worker]]
 name = "mistral"              # what --to and --as take

@@ -14,28 +14,28 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nochinsky/baton/internal/adapter"
 	"github.com/nochinsky/baton/internal/version"
 )
 
-// The test binary doubles as a fake worker CLI: with BATON_FAKE_VIBE or BATON_FAKE_CLAUDE
-// set it acts as that worker instead of running tests (the pattern hold's sandbox_test.go
-// uses); with BATON_FAKE_CLI set it plays any CLI for doctor; with BATON_FAKE_BY_ARGV set
-// it plays either worker CLI, told apart by the adapter's argv, so one test can host a
-// vibe and a claude worker.
+// fakeCLIs maps a CLI name to the function that plays it. Each fake_<cli>_test.go
+// registers its own in init(), so adding an adapter means adding files only.
+var fakeCLIs = map[string]func() int{}
+
+// The test binary doubles as a fake worker CLI (the pattern hold's sandbox_test.go
+// uses): TestMain plays the CLI whose name the process was started under. Tests point
+// a worker's command at a symlink named after the CLI (fakeCLICommand), so the name
+// arrives as argv[0]; BATON_FAKE_CLI names it directly. A BATON_FAKE_CLI value that is
+// no registered CLI plays the generic fakeCLI (doctor's --version check).
 func TestMain(m *testing.M) {
-	switch {
-	case os.Getenv("BATON_FAKE_BY_ARGV") != "":
-		// the claude adapter's argv has -p, vibe's has --prompt-file
-		if slices.Contains(os.Args[1:], "-p") {
-			os.Exit(fakeClaude(os.Args[1:]))
+	if name := os.Getenv("BATON_FAKE_CLI"); name != "" {
+		if f, ok := fakeCLIs[name]; ok {
+			os.Exit(f())
 		}
-		os.Exit(fakeVibe(os.Args[1:]))
-	case os.Getenv("BATON_FAKE_VIBE") != "":
-		os.Exit(fakeVibe(os.Args[1:]))
-	case os.Getenv("BATON_FAKE_CLAUDE") != "":
-		os.Exit(fakeClaude(os.Args[1:]))
-	case os.Getenv("BATON_FAKE_CLI") != "":
 		os.Exit(fakeCLI(os.Args[1:]))
+	}
+	if f, ok := fakeCLIs[filepath.Base(os.Args[0])]; ok {
+		os.Exit(f())
 	}
 	os.Exit(m.Run())
 }
@@ -49,183 +49,65 @@ func fakeCLI(args []string) int {
 	return 2
 }
 
-// fakeClaude plays the claude CLI: it reads the prompt from stdin, prints the
-// --output-format json result object and exits 0. BATON_FAKE_LOG logs the argv and the
-// prompt; BATON_FAKE_CLAUDE_API_ERROR makes the result an is_error one with that
-// api_error_status; BATON_FAKE_CLAUDE_EXIT sets the exit code (with stderr lines);
-// BATON_FAKE_VERDICT makes the report a review report ending in a VERDICT line (and no
-// STATUS line).
-func fakeClaude(args []string) int {
-	prompt, _ := io.ReadAll(os.Stdin)
-	if log := os.Getenv("BATON_FAKE_LOG"); log != "" {
-		data, _ := json.Marshal(args)
-		os.WriteFile(filepath.Join(log, "argv.json"), data, 0o644)
-		os.WriteFile(filepath.Join(log, "prompt.md"), prompt, 0o644)
-	}
-	result := map[string]any{
-		"type": "result", "subtype": "success", "is_error": false, "api_error_status": nil,
-		"num_turns":   4,
-		"result":      "fake claude report: investigated the code\nSTATUS: done",
-		"stop_reason": "end_turn", "terminal_reason": "completed",
-		"total_cost_usd": 0.00069,
-		"usage": map[string]any{
-			"input_tokens": 2, "cache_creation_input_tokens": 0,
-			"cache_read_input_tokens": 11787, "output_tokens": 10,
-		},
-	}
-	if s := os.Getenv("BATON_FAKE_CLAUDE_API_ERROR"); s != "" {
-		n, _ := strconv.Atoi(s)
-		result["is_error"] = true
-		result["subtype"] = "error_api"
-		result["api_error_status"] = n
-		result["result"] = ""
-	}
-	if v := os.Getenv("BATON_FAKE_VERDICT"); v != "" {
-		result["result"] = "fake claude review: read the diff and the code around it\nVERDICT: " + v
-	}
-	data, _ := json.Marshal(result)
-	fmt.Println(string(data))
-	code := 0
-	if s := os.Getenv("BATON_FAKE_CLAUDE_EXIT"); s != "" {
-		code, _ = strconv.Atoi(s)
-	}
-	if code != 0 {
-		for i := 1; i <= 6; i++ {
-			fmt.Fprintf(os.Stderr, "fake claude error line %d\n", i)
-		}
-	}
-	return code
-}
-
-// fakeVibe plays the vibe CLI: it reads --prompt-file, --workdir and --output-dir, writes
-// an export.json into the output dir, prints a report ending in a STATUS line, and in
-// write mode (the prompt says "You are a worker agent") appends a line to fake-work.txt
-// in the workdir. BATON_FAKE_SLEEP sleeps before printing, BATON_FAKE_SLEEP_AFTER after;
-// BATON_FAKE_TRANSIENT fails the attempt whose output dir is not the "-retry" one with
-// the OS keyring timeout on stderr.
-func fakeVibe(args []string) int {
-	var promptFile, workdir, outputDir string
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--prompt-file":
-			if i+1 < len(args) {
-				i++
-				promptFile = args[i]
-			}
-		case "--workdir":
-			if i+1 < len(args) {
-				i++
-				workdir = args[i]
-			}
-		case "--output-dir":
-			if i+1 < len(args) {
-				i++
-				outputDir = args[i]
-			}
-		}
-	}
-	prompt, _ := os.ReadFile(promptFile)
-	if log := os.Getenv("BATON_FAKE_LOG"); log != "" {
-		data, _ := json.Marshal(args)
-		os.WriteFile(filepath.Join(log, "argv.json"), data, 0o644)
-		os.WriteFile(filepath.Join(log, "prompt.md"), prompt, 0o644)
-		if f, err := os.OpenFile(filepath.Join(log, "calls.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
-			f.WriteString("call\n")
-			f.Close()
-		}
-	}
-	if s := os.Getenv("BATON_FAKE_SLEEP"); s != "" {
-		if n, err := strconv.Atoi(s); err == nil {
-			time.Sleep(time.Duration(n) * time.Second)
-		}
-	}
-	if os.Getenv("BATON_FAKE_TRANSIENT") != "" && !strings.HasSuffix(outputDir, "-retry") {
-		fmt.Fprintln(os.Stderr, "Can't read your Mistral sign-in from the credential store (The OS keyring has not answered for OIDC credentials)")
-		return 1
-	}
-	if outputDir != "" {
-		os.MkdirAll(outputDir, 0o755)
-		export := map[string]any{
-			"usage":       map[string]any{"input_tokens": 10, "cached_input_tokens": 2, "output_tokens": 5},
-			"stop_reason": "end_turn",
-		}
-		if os.Getenv("BATON_FAKE_USAGE_NULL") != "" {
-			export["usage"] = nil
-		}
-		data, _ := json.Marshal(export)
-		os.WriteFile(filepath.Join(outputDir, "export.json"), data, 0o644)
-	}
-	if strings.Contains(string(prompt), "You are a worker agent") && workdir != "" {
-		if f, err := os.OpenFile(filepath.Join(workdir, "fake-work.txt"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
-			f.WriteString("written by the fake worker\n")
-			f.Close()
-		}
-	}
-	fmt.Println("fake report: investigated the code")
-	fmt.Println("fake report: found nothing surprising")
-	switch s := os.Getenv("BATON_FAKE_STATUS"); s {
-	case "":
-		fmt.Println("STATUS: done")
-	case "none":
-		// no STATUS line
-	default:
-		fmt.Println(s)
-	}
-	code := 0
-	if s := os.Getenv("BATON_FAKE_EXIT"); s != "" {
-		code, _ = strconv.Atoi(s)
-	}
-	if code != 0 {
-		for i := 1; i <= 6; i++ {
-			fmt.Fprintf(os.Stderr, "fake error line %d\n", i)
-		}
-	}
-	if s := os.Getenv("BATON_FAKE_SLEEP_AFTER"); s != "" {
-		if n, err := strconv.Atoi(s); err == nil {
-			time.Sleep(time.Duration(n) * time.Second)
-		}
-	}
-	return code
-}
-
 // setup points the state, config and home dirs at temp dirs, configures one worker whose
-// command is this test binary, enables the fake vibe, and replaces the sandbox with a
-// pass-through.
+// command is this test binary, and replaces the sandbox with a pass-through.
 func setup(t *testing.T) string { return setupCLI(t, "mistral", "vibe") }
 
 // setupCLI is setup for a worker named name whose cli is cli; the test binary plays that
-// CLI.
+// CLI, started under a symlink named after it.
 func setupCLI(t *testing.T, name, cli string) (stateDir string) {
+	return setupWorker(t, name, cli, 2, nil)
+}
+
+// setupWorker is setupCLI with a chosen parallel count and extra CLI args in the
+// worker's config.
+func setupWorker(t *testing.T, name, cli string, parallel int, args []string) (stateDir string) {
 	t.Helper()
 	stateDir = t.TempDir()
 	configHome := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateDir)
 	t.Setenv("XDG_CONFIG_HOME", configHome)
 	t.Setenv("HOME", t.TempDir())
-	switch cli {
-	case "vibe":
-		t.Setenv("BATON_FAKE_VIBE", "1")
-	case "claude":
-		t.Setenv("BATON_FAKE_CLAUDE", "1")
-	}
 	cfgDir := filepath.Join(configHome, "baton")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	toml := fmt.Sprintf("[[worker]]\nname = %q\ncli = %q\ncommand = %q\nparallel = 2\n", name, cli, os.Args[0])
+	toml := fmt.Sprintf("[[worker]]\nname = %q\ncli = %q\ncommand = %q\nparallel = %d\n", name, cli, fakeCLICommand(t, cli), parallel)
+	if len(args) > 0 {
+		quoted := make([]string, len(args))
+		for i, a := range args {
+			quoted[i] = strconv.Quote(a)
+		}
+		toml += "args = [" + strings.Join(quoted, ", ") + "]\n"
+	}
 	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	old := sandboxCommand
-	sandboxCommand = func(workdir string, rw, extraRW []string, setEnv map[string]string, bus bool, argv []string) ([]string, []string, func(), error) {
+	sandboxCommand = func(workdir string, rw []string, needs adapter.Needs, argv []string) ([]string, []string, func(), error) {
 		env := os.Environ()
-		for k, v := range setEnv {
+		for k, v := range needs.Env {
 			env = append(env, k+"="+v)
 		}
 		return argv, env, func() {}, nil
 	}
 	t.Cleanup(func() { sandboxCommand = old })
 	return stateDir
+}
+
+// fakeCLICommand returns the path of a symlink named cli that points at this test
+// binary: a worker whose command is that path makes TestMain play fakeCLIs[cli].
+func fakeCLICommand(t *testing.T, cli string) string {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), cli)
+	if err := os.Symlink(self, link); err != nil {
+		t.Fatal(err)
+	}
+	return link
 }
 
 // runMain runs Main with args, capturing stdout and stderr.
@@ -659,6 +541,15 @@ func TestWorkersListVersion(t *testing.T) {
 	}
 }
 
+// TestWorkersShowsArgs is milestone 4a: baton workers shows the worker's extra args.
+func TestWorkersShowsArgs(t *testing.T) {
+	setupWorker(t, "mistral", "vibe", 2, []string{"-p", "local"})
+	stdout, _, code := runMain(t, "workers")
+	if code != 0 || !strings.Contains(stdout, "-p local") {
+		t.Errorf("workers: code %d\n%s", code, stdout)
+	}
+}
+
 func TestShowAndListAfterRun(t *testing.T) {
 	state := setup(t)
 	dir := t.TempDir()
@@ -871,7 +762,7 @@ func TestWriteContinueFailedRoundKeepsTaskMD(t *testing.T) {
 	id := runID(t, state)
 	// the round never runs: the sandbox command itself fails
 	old := sandboxCommand
-	sandboxCommand = func(workdir string, rw, extraRW []string, setEnv map[string]string, bus bool, argv []string) ([]string, []string, func(), error) {
+	sandboxCommand = func(workdir string, rw []string, needs adapter.Needs, argv []string) ([]string, []string, func(), error) {
 		return nil, nil, nil, errors.New("sandbox unavailable")
 	}
 	t.Cleanup(func() { sandboxCommand = old })

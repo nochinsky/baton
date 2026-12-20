@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nochinsky/baton/internal/adapter"
 )
 
 // containsSubslice reports whether argv contains sub as a contiguous run of arguments.
@@ -31,6 +33,11 @@ func TestCommand(t *testing.T) {
 	t.Setenv("MY_TOKEN", "secret")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "abc")
 	t.Setenv("SSH_AUTH_SOCK", "/tmp/agent")
+	// no worker ever gets a display: a CLI that can't find its sign-in may try to open
+	// a browser on the user's desktop
+	t.Setenv("DISPLAY", ":0")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-1")
+	t.Setenv("XAUTHORITY", filepath.Join(runDir, "xauth"))
 	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -52,9 +59,11 @@ func TestCommand(t *testing.T) {
 	argv, env, cleanup, err := Command(
 		workdir,
 		[]string{rw},
-		[]string{extra, creds, missing},
-		map[string]string{"VIBE_SESSION_LOGGING__ENABLED": "false"},
-		true, // the adapter wants the session bus, and the socket exists
+		adapter.Needs{
+			RW:  []string{extra, creds, missing},
+			Env: map[string]string{"VIBE_SESSION_LOGGING__ENABLED": "false"},
+			Bus: true, // the adapter wants the session bus, and the socket exists
+		},
 		[]string{"vibe", "--prompt-file", "p"},
 	)
 	if err != nil {
@@ -109,17 +118,21 @@ func TestCommand(t *testing.T) {
 	if containsSubslice(argv, "--ro-bind", "/dev/null", creds) {
 		t.Errorf("adapter file masked by the hidden list:\n%q", argv)
 	}
-	if _, _, _, err := Command(workdir, []string{missing}, nil, nil, false, []string{"vibe"}); err == nil {
+	if _, _, _, err := Command(workdir, []string{missing}, adapter.Needs{}, []string{"vibe"}); err == nil {
 		t.Errorf("missing run rw path: expected an error")
 	}
 
-	// the environment: secret-looking names dropped, the adapter's env set
+	// the environment: secret-looking names and the display variables dropped, the
+	// adapter's env set, BROWSER=false so no worker opens a browser on the desktop
 	for _, e := range env {
-		for _, bad := range []string{"MY_TOKEN=", "CLAUDE_CODE_SESSION_ID=", "SSH_AUTH_SOCK="} {
+		for _, bad := range []string{"MY_TOKEN=", "CLAUDE_CODE_SESSION_ID=", "SSH_AUTH_SOCK=", "DISPLAY=", "WAYLAND_DISPLAY=", "XAUTHORITY="} {
 			if strings.HasPrefix(e, bad) {
 				t.Errorf("dropped var kept: %q", e)
 			}
 		}
+	}
+	if !slices.Contains(env, "BROWSER=false") {
+		t.Errorf("BROWSER=false not set: %v", env)
 	}
 	if !slices.Contains(env, "VIBE_SESSION_LOGGING__ENABLED=false") {
 		t.Errorf("adapter env not set: %v", env)
@@ -153,7 +166,7 @@ func TestCommand(t *testing.T) {
 		t.Errorf("npm_config_cache not under TMPDIR")
 	}
 	// the set names come last, in sorted order
-	wantTail := []string{"PYTHONDONTWRITEBYTECODE", "TMPDIR", "VIBE_SESSION_LOGGING__ENABLED", "XDG_CACHE_HOME", "npm_config_cache"}
+	wantTail := []string{"BROWSER", "PYTHONDONTWRITEBYTECODE", "TMPDIR", "VIBE_SESSION_LOGGING__ENABLED", "XDG_CACHE_HOME", "npm_config_cache"}
 	if len(env) < len(wantTail) {
 		t.Fatalf("env too short: %v", env)
 	}
@@ -185,6 +198,9 @@ func TestDropped(t *testing.T) {
 		"CLAUDE":                        true,
 		"SSH_AUTH_SOCK":                 true,
 		"GPG_AGENT_INFO":                true,
+		"DISPLAY":                       true, // no worker ever gets a display
+		"WAYLAND_DISPLAY":               true,
+		"XAUTHORITY":                    true,
 		"token":                         false, // the script's patterns are case-sensitive
 		"MYTOKENIZING":                  true,
 		"XDG_SESSION_TYPE":              false,
@@ -222,7 +238,7 @@ func TestCommandBus(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			argv, _, cleanup, err := Command(workdir, nil, nil, nil, tc.bus, []string{"vibe"})
+			argv, _, cleanup, err := Command(workdir, nil, adapter.Needs{Bus: tc.bus}, []string{"vibe"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -248,7 +264,7 @@ func TestCommandGitFileRoBind(t *testing.T) {
 	if err := os.WriteFile(gitFile, []byte("gitdir: /elsewhere\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	argv, _, cleanup, err := Command(rw, []string{rw}, nil, nil, false, []string{"vibe"})
+	argv, _, cleanup, err := Command(rw, []string{rw}, adapter.Needs{}, []string{"vibe"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,12 +286,71 @@ func TestCommandGitFileRoBind(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(rw2, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	argv2, _, cleanup2, err := Command(rw2, []string{rw2}, nil, nil, false, []string{"vibe"})
+	argv2, _, cleanup2, err := Command(rw2, []string{rw2}, adapter.Needs{}, []string{"vibe"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup2()
 	if containsSubslice(argv2, "--ro-bind", filepath.Join(rw2, ".git"), filepath.Join(rw2, ".git")) {
 		t.Errorf("a .git directory was bound read-only: %q", argv2)
+	}
+}
+
+// TestCommandMounts is milestone 4a: the adapter's mounts are emitted after all the
+// writable binds of the run's own paths (a mount's destination lives inside one of
+// them, and an earlier bind would cover it), read-only unless the mount says RW; a
+// missing source is skipped.
+func TestCommandMounts(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	outDir := t.TempDir() // the run's export dir, bound writable
+	logs := t.TempDir()   // the adapter's own writable path
+	roSrc := filepath.Join(home, "config.toml")
+	rwSrc := filepath.Join(home, "auth.json")
+	for _, f := range []string{roSrc, rwSrc} {
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	roDst := filepath.Join(outDir, "codex-home", "config.toml")
+	rwDst := filepath.Join(outDir, "codex-home", "auth.json")
+	missingDst := filepath.Join(outDir, "codex-home", "AGENTS.md")
+	needs := adapter.Needs{
+		RW: []string{logs},
+		Mounts: []adapter.Mount{
+			{Src: roSrc, Dst: roDst},
+			{Src: rwSrc, Dst: rwDst, RW: true},
+			{Src: filepath.Join(home, "no-such-file"), Dst: missingDst},
+		},
+	}
+	argv, _, cleanup, err := Command(outDir, []string{outDir}, needs, []string{"codex", "exec"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if !containsSubslice(argv, "--ro-bind", roSrc, roDst) {
+		t.Errorf("no read-only mount:\n%q", argv)
+	}
+	if !containsSubslice(argv, "--bind", rwSrc, rwDst) {
+		t.Errorf("no writable mount:\n%q", argv)
+	}
+	if containsSubslice(argv, missingDst) {
+		t.Errorf("missing mount source bound:\n%q", argv)
+	}
+	// every mount comes after all the writable binds of the run's own paths
+	lastBind := -1
+	for i := 0; i+2 < len(argv); i++ {
+		if argv[i] == "--bind" && (argv[i+1] == outDir || argv[i+1] == logs) {
+			lastBind = i
+		}
+	}
+	if lastBind < 0 {
+		t.Fatalf("no writable binds:\n%q", argv)
+	}
+	for i := 0; i+2 < len(argv); i++ {
+		if (argv[i] == "--ro-bind" || argv[i] == "--bind") && (argv[i+2] == roDst || argv[i+2] == rwDst) && i < lastBind {
+			t.Errorf("mount at %d before the last writable bind at %d:\n%q", i, lastBind, argv)
+		}
 	}
 }

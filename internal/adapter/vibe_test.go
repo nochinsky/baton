@@ -185,23 +185,38 @@ func TestArgv(t *testing.T) {
 			t.Errorf("write argv has %s: %q", bad, got)
 		}
 	}
+	// thinking "off" is passed through as written (vibe has an off value, unlike
+	// claude's --effort), and the worker's args are appended last
+	got, _ = (vibe{}).Argv(Run{PromptFile: "p", Workdir: "w", MaxTurns: 1, MaxTokens: 2, TimeLimit: 3, OutputDir: "o", Thinking: "off", Args: []string{"--extra", "x"}})
+	if !slices.Contains(got, "off") {
+		t.Errorf("thinking off not passed through: %q", got)
+	}
+	if len(got) < 2 || got[len(got)-2] != "--extra" || got[len(got)-1] != "x" {
+		t.Errorf("args not appended last: %q", got)
+	}
 }
 
 func TestSandboxNeeds(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	rw, err := (vibe{}).SandboxRW()
-	if err != nil || len(rw) != 1 || rw[0] != filepath.Join(home, ".vibe", "logs") {
-		t.Fatalf("rw: %v %v", rw, err)
+	needs, err := (vibe{}).Sandbox(Run{OutputDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if info, err := os.Stat(rw[0]); err != nil || !info.IsDir() {
+	if len(needs.RW) != 1 || needs.RW[0] != filepath.Join(home, ".vibe", "logs") {
+		t.Fatalf("rw: %v", needs.RW)
+	}
+	if info, err := os.Stat(needs.RW[0]); err != nil || !info.IsDir() {
 		t.Errorf("logs dir not created: %v", err)
 	}
-	if env := (vibe{}).SandboxEnv(); env["VIBE_SESSION_LOGGING__ENABLED"] != "false" {
-		t.Errorf("env: %v", env)
+	if needs.Env["VIBE_SESSION_LOGGING__ENABLED"] != "false" {
+		t.Errorf("env: %v", needs.Env)
 	}
-	if !(vibe{}).SandboxBus() {
+	if !needs.Bus {
 		t.Error("vibe needs the session bus: its Mistral sign-in is in the keyring")
+	}
+	if len(needs.Mounts) != 0 {
+		t.Errorf("mounts: %v", needs.Mounts)
 	}
 	if (vibe{}).Name() != "vibe" {
 		t.Errorf("name: %q", (vibe{}).Name())
