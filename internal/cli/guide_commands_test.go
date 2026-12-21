@@ -21,7 +21,7 @@ func TestGuideCommandsExist(t *testing.T) {
 	inlineRE := regexp.MustCompile("`baton ([a-z-]+)([^`\n]*)")
 	blockRE := regexp.MustCompile(`^baton ([a-z-]+)(.*)`)
 	flagRE := regexp.MustCompile(`--[a-z][a-z-]*`)
-	for name, text := range map[string]string{"guide.md": guide.Text(""), "setup.md": guide.Setup()} {
+	for name, text := range map[string]string{"guide.md": guide.Text("", ""), "setup.md": guide.Setup()} {
 		var found [][]string
 		inBlock := false
 		for _, line := range strings.Split(text, "\n") {

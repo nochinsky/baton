@@ -34,7 +34,7 @@ func cmdGuide(cfg config.Config, args []string) error {
 	if len(args) > 0 {
 		return usageError{"guide takes no arguments, or `setup`"}
 	}
-	fmt.Print(guide.Text(workersTable(cfg)))
+	fmt.Print(guide.Text(workersTable(cfg), ""))
 	return nil
 }
 
@@ -70,7 +70,7 @@ func cmdLead(cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
-	text := guide.Text(workersTable(cfg))
+	text := guide.Text(workersTable(cfg), leadSelf(w))
 	guideFile := filepath.Join(dir, "guide.md")
 	if err := os.WriteFile(guideFile, []byte(text), 0o644); err != nil {
 		return err
@@ -102,6 +102,12 @@ func cmdLead(cfg config.Config, args []string) error {
 		return fmt.Errorf("could not start %s: %v", path, err)
 	}
 	return nil
+}
+
+// leadSelf names the lead's own line of the workers table for the guide, so the lead
+// knows its own tier and which worker shares its plan.
+func leadSelf(w config.Worker) string {
+	return fmt.Sprintf("`%s` in this table (%s, tier %s): a task you give it runs on your own plan", w.Name, w.CLI, w.Tier)
 }
 
 // leadWorker picks the worker to start as the lead: --as, else the config's lead (the

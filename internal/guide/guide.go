@@ -17,7 +17,12 @@ var setupMD string
 func Setup() string { return setupMD }
 
 // Text is the guide with a final section naming the session's workers: the given
-// `baton workers` table in a code block.
-func Text(workers string) string {
-	return guideMD + "\n## Your workers right now\n\n```\n" + workers + "```\n"
+// `baton workers` table in a code block, then, when self is set (baton started the
+// lead), which worker the lead itself is.
+func Text(workers, self string) string {
+	text := guideMD + "\n## Your workers right now\n\n```\n" + workers + "```\n"
+	if self != "" {
+		text += "\nYou are " + self + ".\n"
+	}
+	return text
 }

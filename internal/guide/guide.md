@@ -13,6 +13,16 @@ If your own instructions name another way to hand work to these agents (a skill,
 a subagent setup), use baton instead in this session: it is the same idea, with the
 sandbox, the routing and the records.
 
+## Before you start on a request
+
+Decide what to hand off before you read code or edit files for it: once you have read the
+code yourself, handing the question off saves nothing. Run `baton workers` (once a session),
+then split the request. If you are on a scarce plan (the end of this guide says which worker
+you are), send questions about the code (where or how something is done, what calls what, a
+map of a flow) to a cheaper worker with `baton explore`, and changes that are more typing
+than thinking with `baton write`; check what comes back instead of redoing it. On a cheap or
+free plan, do the same for large work. Work on your own part while the workers run.
+
 ## Your workers
 
 Run `baton workers` at the start: one line per worker with its CLI, model, tier and how many
@@ -51,6 +61,11 @@ Hand off when the reading or typing is large compared with the task text plus yo
 - **write** (its own git worktree and branch): mechanical edits across many files, tests to
   a clear spec, small features with exact checks, several independent tasks in parallel.
 - **review**: a second opinion on a write run, by a worker of a different vendor.
+
+How much to hand off depends on your own plan (the end of this guide says which worker you
+are). On a scarce plan, hand off most of the reading and typing and spend yourself on
+deciding and checking. On a cheap or free one, do small and medium work yourself, and hand
+off what is large, what can run while you do something else, and reviews by another vendor.
 
 Keep for yourself: design decisions, anything the user must weigh in on, hard debugging,
 changes whose task text would be longer than the change, anything needing the user's

@@ -125,7 +125,8 @@ cli = "claude"
 	if err != nil {
 		t.Fatalf("guide.md: %v", err)
 	}
-	for _, want := range []string{"# baton: you are the lead", "## Your workers right now", "mistral", "claude", "m1"} {
+	for _, want := range []string{"# baton: you are the lead", "## Your workers right now", "mistral", "claude", "m1",
+		"You are `mistral` in this table (vibe, tier cheap)"} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("guide.md lacks %q", want)
 		}
