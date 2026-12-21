@@ -59,8 +59,11 @@ func (agy) Argv(r Run) ([]string, bool) {
 
 // Lead starts agy interactively as the lead. agy has no system-prompt option, only an
 // initial prompt, so -i= (the = form, as -p= in Argv) carries a short pointer to the
-// guide file: weaker than a system prompt, but universal. Thinking "off" means no
-// --effort flag, as in Argv. No environment to add.
+// guide file: weaker than a system prompt, but universal. (A custom agent would carry it
+// as instructions, but agy finds agents only in the user's ~/.gemini/config or the
+// repo's .agents/, which baton must not write.) agy holds the prompt until sign-in and
+// the folder-trust question are done; in a real terminal it reads the guide and says it
+// is ready. Thinking "off" means no --effort flag, as in Argv. No environment to add.
 func (agy) Lead(l LeadRun) ([]string, map[string]string, error) {
 	prompt := "Read the file " + l.GuideFile + " now: it explains your role in this session." +
 		" Then reply with one line saying you are ready, and wait for my first request."

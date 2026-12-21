@@ -143,8 +143,8 @@ linked in; build leftovers (`__pycache__`, `*.pyc`, tool caches) are never commi
    (see the open question below); `baton guide` prints it for a session started by hand, and
    `baton guide setup` is how the lead sets baton up (finding agents, asking what the user
    pays for, proving every worker, local-model recipes, two example setups). Verified with
-   Claude Code, Codex, Vibe and opencode; Antigravity's initial prompt still needs a check in
-   a real terminal. Also: `baton doctor --probe` (a tiny real task on every worker),
+   Claude Code, Codex, Vibe, opencode and Antigravity (its initial prompt waits for sign-in
+   and the folder-trust question, then the guide is read). Also: `baton doctor --probe` (a tiny real task on every worker),
    `baton challenge --task PLAN.md` (another vendor's model pressure-tests a plan), and
    `baton watch` (a live view of running workers, for a second terminal).
 6. **Routing** (done). Shaped by a `baton challenge` of the first plan:
@@ -176,6 +176,12 @@ linked in; build leftovers (`__pycache__`, `*.pyc`, tool caches) are never commi
      another vendor, with three or more, with free workers, with only scarce ones, or with
      none. Worker prompts say to do the work, never hand it on: a user's own instructions to
      delegate (a CLAUDE.md rule) must not send a worker's task to yet another agent.
+   - Lead trials (headless leads on real tasks in scratch repos) shaped the guide: a lead
+     decides what to hand off before it reads the code, scaled to its own plan (the guide
+     names the lead's own worker and tier), and a request that already says what to change
+     is a task half written. A baton stopped while its worker runs (a lead's shell tool
+     timing out, Ctrl-C) stops the worker, records the round and commits a write run's
+     edits for `--continue`; a run whose baton died before that reads as interrupted.
 8. **`baton mcp`.** The commands above as MCP tools, if leads turn out to need them.
 
 ## Open questions
@@ -189,7 +195,9 @@ linked in; build leftovers (`__pycache__`, `*.pyc`, tool caches) are never commi
   - Vibe: a custom agent profile with an `instructions` field, in a directory baton owns,
     named through the environment: `VIBE_AGENT_PATHS='["DIR"]' vibe --agent baton-lead`
     (verified: followed in a run).
-  - Antigravity: only an initial prompt (`agy -i "..."`).
+  - Antigravity: only an initial prompt (`agy -i "..."`; verified in a real terminal). Its
+    custom agents would carry instructions, but agy finds them only in the user's
+    `~/.gemini/config` or the repo's `.agents/`.
   Every CLI takes an initial prompt, so that is the fallback: weaker than a system prompt (the
   model may drift from it in a long session), but universal.
 - Routing: is a static tier enough, or should the lead see each worker's recent usage and
