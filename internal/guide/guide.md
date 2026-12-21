@@ -125,7 +125,8 @@ three lines what the change is for. It reviews the files as they are now against
 commit, new files included (`--base REF` to include commits too). Check each finding against
 the code: fix the ones that hold, and tell the user in one line why you rejected the others.
 Skip it only for a few lines in one place and for changes that only apply a worker's run you
-already reviewed; a mechanical change across many files still gets it.
+already reviewed; a mechanical change across many files still gets it, and so do your own
+edits on top of an applied run, unless they are a few lines in one place.
 
 ## When something fails
 
