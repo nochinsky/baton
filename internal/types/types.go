@@ -41,6 +41,9 @@ const (
 	// record saved at claim time, while the run is still going — reads as running
 	// in list and show. It is never written to a record.
 	StatusRunning Status = "running"
+	// StatusInterrupted is display-only too: a record with no status whose baton is no
+	// longer running (killed while it waited for a slot, or by SIGKILL).
+	StatusInterrupted Status = "interrupted"
 )
 
 // The limits a run can hit, as Record.Limit and Outcome.Limit record them: the time

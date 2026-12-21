@@ -134,6 +134,8 @@ already reviewed; a mechanical change across many files still gets it.
   shows until when). Move on to another worker, or use `--to auto`.
 - `timed out` or `partial`: read the report, then `write --continue` with what is left, or
   a smaller task.
+- `interrupted` (in `baton list`): its baton was killed before it could record anything,
+  often while waiting for a busy worker. `baton clean` a write run and start it again.
 - A worker failing every time: run `baton doctor`, then fix it as `baton guide setup`
   describes, or tell the user what it shows (a CLI not signed in, missing, or changed by an
   update). Don't edit another CLI's config without the user's go-ahead.

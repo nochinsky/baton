@@ -25,12 +25,16 @@ func cmdShow(args []string) error {
 		return err
 	}
 	if res.Status == "" {
-		// A run still going: the initial record saved at claim time has no status
-		// and no report yet. Show it as running, not as "no report yet".
+		// The initial record saved at claim time has no status and no report yet:
+		// the run is still going, or its baton died before saving one.
 		v := *res
-		v.Status = types.StatusRunning
+		v.Status = noStatus(res.ID)
 		printRecord(&v)
-		fmt.Printf("\nrun %s is still running; no report yet\n", res.ID)
+		if v.Status == types.StatusRunning {
+			fmt.Printf("\nrun %s is still running; no report yet\n", res.ID)
+		} else {
+			fmt.Printf("\nrun %s was interrupted: its baton stopped before the run finished\n", res.ID)
+		}
 		return nil
 	}
 	runsDir, err := run.RunsDir()
@@ -97,6 +101,11 @@ func cmdApply(args []string) error {
 		return fmt.Errorf("only an unapplied write run with its worktree can be applied")
 	}
 	if err := worktree.Apply(res); err != nil {
+		// Apply commits hand edits in the worktree before it applies: keep the record
+		// pointing at that commit even when the apply itself fails.
+		if serr := run.Save(res); serr != nil {
+			return fmt.Errorf("%w (also, saving the record failed: %v)", err, serr)
+		}
 		return err
 	}
 	res.Applied = now()
@@ -154,6 +163,15 @@ func cmdClean(args []string) error {
 	return nil
 }
 
+// noStatus is what a record with no status yet shows: running while a baton still holds
+// the run, interrupted once none does.
+func noStatus(id string) types.Status {
+	if run.Alive(id) {
+		return types.StatusRunning
+	}
+	return types.StatusInterrupted
+}
+
 // cmdList prints the recent runs.
 func cmdList(args []string) error {
 	if len(args) > 0 {
@@ -175,9 +193,8 @@ func cmdList(args []string) error {
 			status = string(res.Verdict) // a review's verdict is what matters, not its status
 		}
 		if status == "" {
-			// No status yet: the initial record saved at claim time — the run is
-			// still going.
-			status = string(types.StatusRunning)
+			// No status yet: the initial record saved at claim time.
+			status = string(noStatus(res.ID))
 		}
 		where := res.Repo
 		if where == "" {

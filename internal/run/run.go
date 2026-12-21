@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -194,6 +195,7 @@ func NewID(task string) (string, error) {
 		}
 		err := os.Mkdir(filepath.Join(dir, id), 0o755)
 		if err == nil {
+			holdClaim(dir, id)
 			return id, nil
 		}
 		if !os.IsExist(err) {
@@ -238,7 +240,69 @@ func ClaimID(requested, task string) (string, error) {
 		}
 		return "", err
 	}
+	holdClaim(dir, requested)
 	return requested, nil
+}
+
+// claims are the run locks this process took when it claimed a run, by lock path. Each
+// stays held until the process exits, however it exits, so another baton can tell a run
+// still going from one whose baton died before saving a status (Alive). inUse is set
+// while a LockRun in this process holds the run.
+var (
+	claimsMu sync.Mutex
+	claims   = map[string]*claim{}
+)
+
+type claim struct {
+	f     *os.File
+	inUse bool
+}
+
+// holdClaim takes the new run's lock for the rest of this process. Failing to is not
+// an error: the run then only reads as interrupted while it is still going.
+func holdClaim(dir, id string) {
+	path := filepath.Join(dir, id, "lock")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return
+	}
+	claimsMu.Lock()
+	claims[path] = &claim{f: f}
+	claimsMu.Unlock()
+}
+
+// Alive reports whether a baton process still holds the run: the one that claimed it,
+// or a command working on it. A record with no status whose run is not alive was
+// interrupted: its baton died before saving one.
+func Alive(id string) bool {
+	if !ValidID(id) {
+		return false
+	}
+	dir, err := RunsDir()
+	if err != nil {
+		return false
+	}
+	path := filepath.Join(dir, id, "lock")
+	claimsMu.Lock()
+	_, mine := claims[path]
+	claimsMu.Unlock()
+	if mine {
+		return true
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return true
+	}
+	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
 }
 
 // Load reads a run's result.json. The id is validated against the same pattern
@@ -422,10 +486,21 @@ func SetSlotTiming(poll, wait time.Duration) (restore func()) {
 }
 
 // Lock is a held per-run lock; Release lets go of it.
-type Lock struct{ f *os.File }
+type Lock struct {
+	f     *os.File
+	claim *claim // a run this process claimed: its lock stays held, only inUse clears
+}
 
 // Release releases the run lock.
-func (l *Lock) Release() { l.f.Close() }
+func (l *Lock) Release() {
+	if l.claim != nil {
+		claimsMu.Lock()
+		l.claim.inUse = false
+		claimsMu.Unlock()
+		return
+	}
+	l.f.Close()
+}
 
 // LockRun holds the exclusive lock on a run's lock file (runs/<id>/lock) for the calling
 // command's whole duration. It fails at once when another baton command holds the run,
@@ -440,7 +515,20 @@ func LockRun(id string) (*Lock, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, id, "lock"), os.O_CREATE|os.O_WRONLY, 0o644)
+	path := filepath.Join(dir, id, "lock")
+	claimsMu.Lock()
+	if c, ok := claims[path]; ok {
+		// Claimed by this process, which already holds the file lock: a second flock
+		// on another descriptor would refuse its own holder.
+		defer claimsMu.Unlock()
+		if c.inUse {
+			return nil, fmt.Errorf("run %s is busy (another baton command is using it)", id)
+		}
+		c.inUse = true
+		return &Lock{claim: c}, nil
+	}
+	claimsMu.Unlock()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("no run %q (see `baton list`)", id)

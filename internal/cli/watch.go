@@ -66,9 +66,14 @@ func watchFrame(now time.Time) string {
 	}
 	var running, finished []*run.Record
 	for _, r := range run.List() {
-		if r.Status == "" {
+		switch {
+		case r.Status == "" && run.Alive(r.ID):
 			running = append(running, r)
-		} else {
+		case r.Status == "":
+			v := *r
+			v.Status = types.StatusInterrupted
+			finished = append(finished, &v)
+		default:
 			finished = append(finished, r)
 		}
 	}

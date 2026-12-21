@@ -339,9 +339,9 @@ func runWorker(req runRequest) (string, error) {
 	}
 	final := first
 	running := first.seconds
-	// Not after baton's own deadline or a signal: a retry would get a whole new time
-	// limit, or run on after the user stopped baton.
-	if first.outcome.Transient && !first.deadline && first.interrupted == nil {
+	// Not after a limit (baton's own deadline or the CLI's) or a signal: a retry would
+	// get a whole new budget, or run on after the user stopped baton.
+	if first.outcome.Transient && !first.deadline && first.outcome.Limit == "" && first.interrupted == nil {
 		// A transient failure (e.g. the OS keyring timed out): wait, then run the
 		// same round once more in a fresh export dir. The second outcome is final.
 		time.Sleep(retryWait)

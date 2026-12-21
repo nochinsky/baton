@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -566,4 +567,42 @@ func TestAcquireAny(t *testing.T) {
 		t.Fatalf("a freed while waiting: i %d, slot %v, err %v", i, s, err)
 	}
 	s.Release()
+}
+
+// TestAlive: the run this process claimed is alive; a run whose lock no process holds is
+// not; one whose lock another holder has is.
+func TestAlive(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	id, err := ClaimID("", "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !Alive(id) {
+		t.Error("a run this process claimed is not alive")
+	}
+	dir, err := RunsDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir, "0101-000000-other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if Alive("0101-000000-other") {
+		t.Error("a run with no lock file is alive")
+	}
+	f, err := os.Create(filepath.Join(other, "lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if Alive("0101-000000-other") {
+		t.Error("a run whose lock nobody holds is alive")
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	if !Alive("0101-000000-other") {
+		t.Error("a run whose lock is held is not alive")
+	}
 }

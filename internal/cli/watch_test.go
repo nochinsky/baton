@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -34,13 +35,26 @@ func fakeStream() int {
 	return 0
 }
 
-// saveWatchRun saves a record and returns its run directory.
+// saveWatchRun saves a record and returns its run directory. A record with no status
+// gets its lock held for the rest of the test, as a live baton holds it, so it reads as
+// running rather than interrupted.
 func saveWatchRun(t *testing.T, stateDir string, r *run.Record) string {
 	t.Helper()
 	if err := run.Save(r); err != nil {
 		t.Fatal(err)
 	}
-	return filepath.Join(stateDir, "baton", "runs", r.ID)
+	dir := filepath.Join(stateDir, "baton", "runs", r.ID)
+	if r.Status == "" {
+		f, err := os.Create(filepath.Join(dir, "lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }
 
 // watchRowWith is the frame's line containing sub, or "" when no line does.

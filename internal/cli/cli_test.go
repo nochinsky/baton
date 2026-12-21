@@ -493,6 +493,9 @@ func TestApplyConflict(t *testing.T) {
 		t.Fatalf("write: code %d, stderr %s", code, stderr)
 	}
 	id := runID(t, state)
+	before := loadResult(t, state, id)["commit"]
+	// the lead fixed something by hand in the worktree
+	writeFile(t, filepath.Join(state, "baton", "worktrees", id, "hand.txt"), "the lead's fix\n")
 	// the repo grew a conflicting file since the run
 	writeFile(t, filepath.Join(repo, "fake-work.txt"), "mine, not the worker's\n")
 	_, stderr, code := runMain(t, "apply", id)
@@ -512,6 +515,10 @@ func TestApplyConflict(t *testing.T) {
 	}
 	if res := loadResult(t, state, id); res["applied"] != nil {
 		t.Errorf("applied set: %v", res)
+	}
+	// the record points at the commit holding the hand edit, not the stale one
+	if res := loadResult(t, state, id); res["commit"] == before || !slices.Contains(res["files"].([]any), any("hand.txt")) {
+		t.Errorf("record not updated after the failed apply: %v", res)
 	}
 }
 
@@ -898,6 +905,9 @@ func TestLiveRunReadsAsRunning(t *testing.T) {
 	setup(t)
 	// the initial record of a run still going: claimed and saved, no status yet
 	id := "1220-120000-live"
+	if _, err := run.ClaimID(id, "task"); err != nil {
+		t.Fatal(err)
+	}
 	if err := run.Save(&run.Record{ID: id, Mode: types.ModeExplore, Worker: "mistral", Dir: t.TempDir(), Created: now()}); err != nil {
 		t.Fatal(err)
 	}
@@ -1591,5 +1601,53 @@ func TestNoRetryAfterDeadline(t *testing.T) {
 	}
 	if res := loadResult(t, state, runID(t, state)); res["status"] != "timed out" {
 		t.Errorf("status: %v", res["status"])
+	}
+}
+
+// TestNoRetryAfterCLILimit: a run the CLI itself stopped at one of its limits (vibe exit
+// 3) is not retried even when its stderr reads as a transient failure.
+func TestNoRetryAfterCLILimit(t *testing.T) {
+	state := setup(t)
+	old := retryWait
+	retryWait = time.Millisecond
+	t.Cleanup(func() { retryWait = old })
+	logDir := t.TempDir()
+	t.Setenv("BATON_FAKE_LOG", logDir)
+	t.Setenv("BATON_FAKE_EXIT", "3")
+	t.Setenv("BATON_FAKE_STATUS", "none")
+	t.Setenv("BATON_FAKE_OUTCOME", "time_limit")
+	t.Setenv("BATON_FAKE_KEYRING", "1")
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Explore\nWhat?\n")
+	if _, stderr, code := runMain(t, "explore", "--task", task, "--dir", t.TempDir()); code != 0 {
+		t.Fatalf("code %d, stderr %s", code, stderr)
+	}
+	if calls, _ := os.ReadFile(filepath.Join(logDir, "calls.log")); strings.Count(string(calls), "call") != 1 {
+		t.Errorf("the worker ran %d times, want once", strings.Count(string(calls), "call"))
+	}
+	if res := loadResult(t, state, runID(t, state)); res["status"] != "timed out" {
+		t.Errorf("status: %v", res["status"])
+	}
+}
+
+// TestDeadRunShowsInterrupted: a record with no status whose baton is gone (no process
+// holds its lock) reads as interrupted in list and show, not as running forever.
+func TestDeadRunShowsInterrupted(t *testing.T) {
+	state := setup(t)
+	dir := filepath.Join(state, "baton", "runs", "0101-000000-dead")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "result.json"), fmt.Sprintf(`{"id": "0101-000000-dead", "mode": "explore", "worker": "mistral", "created": %d}`, time.Now().Unix()))
+	stdout, stderr, code := runMain(t, "list")
+	if code != 0 || !strings.Contains(stdout, "interrupted") || strings.Contains(stdout, "running") {
+		t.Errorf("list: code %d, stderr %s, stdout:\n%s", code, stderr, stdout)
+	}
+	stdout, _, _ = runMain(t, "show", "0101-000000-dead")
+	if !strings.Contains(stdout, "was interrupted") {
+		t.Errorf("show:\n%s", stdout)
+	}
+	if frame := watchFrame(time.Now()); !strings.Contains(frame, "0 running") || !strings.Contains(frame, "interrupted") {
+		t.Errorf("watch:\n%s", frame)
 	}
 }

@@ -24,6 +24,7 @@ func init() { fakeCLIs["vibe"] = func() int { return fakeVibe(os.Args[1:]) } }
 // in write mode the fake writes half its work, creates that file and then hangs until
 // it is killed. BATON_FAKE_TRANSIENT_HANG prints the keyring timeout to stderr and then
 // hangs, as a worker that both failed transiently and outlived its time limit.
+// BATON_FAKE_KEYRING adds the keyring timeout to the stderr of a BATON_FAKE_EXIT run.
 func fakeVibe(args []string) int {
 	var promptFile, workdir, outputDir string
 	for i := 0; i < len(args); i++ {
@@ -121,6 +122,9 @@ func fakeVibe(args []string) int {
 		code, _ = strconv.Atoi(s)
 	}
 	if code != 0 {
+		if os.Getenv("BATON_FAKE_KEYRING") != "" {
+			fmt.Fprintln(os.Stderr, "The OS keyring has not answered for OIDC credentials")
+		}
 		for i := 1; i <= 6; i++ {
 			fmt.Fprintf(os.Stderr, "fake error line %d\n", i)
 		}
