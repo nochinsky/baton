@@ -83,7 +83,10 @@ baton clean ID                                        # throw it away
 baton list / baton show ID / baton doctor
 ```
 
-Run long commands in the background if your tools allow it, and do other work meanwhile.
+A write run can take half an hour, an explore or review several minutes. Start them in the
+background if your tools allow it, and do other work meanwhile; if your shell tool stops a
+command sooner than that, don't run them in the foreground. A baton stopped mid-run marks
+the run failed and keeps a write run's edits on its branch: `write --continue` goes on.
 Workers on different tasks can run at once; don't edit the same files in the checkout while a
 write run is working on them.
 

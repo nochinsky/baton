@@ -106,6 +106,11 @@ Known gaps:
   under its config dir exposes it to the other workers.
 - A few CLIs need a data directory writable (opencode's `~/.local/share/opencode`, which
   also holds its sign-in); a worker of that CLI could change it.
+- A read-only bind does not stop `connect()` on a unix socket. `XDG_RUNTIME_DIR` is hidden
+  whole and the well-known container and VM daemon sockets (Docker, Podman, containerd,
+  libvirt, LXD, Incus) are masked, but another socket outside them, an abstract one, or a
+  daemon on a local TCP port stays reachable: the network is not unshared, since workers
+  need it.
 
 **Worktree.** A write run starts from HEAD plus the current uncommitted changes (or from
 `--base REF`). The worker never commits; baton commits its edits to the branch

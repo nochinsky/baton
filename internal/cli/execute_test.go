@@ -3,6 +3,8 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -106,5 +108,114 @@ func TestSecondsExcludeSlotWait(t *testing.T) {
 	}
 	if req.res.Seconds > 2 {
 		t.Errorf("seconds %d includes the time waiting for the slot", req.res.Seconds)
+	}
+}
+
+// stopWith makes the next worker run's stop-signal channel available to the test, which
+// sends a signal on it as the OS would on Ctrl-C or a kill.
+func stopWith(t *testing.T) <-chan chan<- os.Signal {
+	t.Helper()
+	got := make(chan chan<- os.Signal, 4)
+	old := notifyStop
+	notifyStop = func(c chan<- os.Signal) { got <- c }
+	t.Cleanup(func() { notifyStop = old })
+	return got
+}
+
+// waitFile waits up to 30 seconds for path to exist.
+func waitFile(t *testing.T, path string) {
+	t.Helper()
+	for i := 0; i < 600; i++ {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("%s never appeared", path)
+}
+
+// TestInterruptedWriteKeepsEdits: a signal while a write run's worker works (the
+// lead's shell tool timing out, Ctrl-C) stops the worker, and baton still records the
+// round as failed with a note and commits the edits so far, so --continue can go on.
+func TestInterruptedWriteKeepsEdits(t *testing.T) {
+	state := setup(t)
+	repo := newRepo(t)
+	hang := filepath.Join(t.TempDir(), "hanging")
+	t.Setenv("BATON_FAKE_HANG", hang)
+	stop := stopWith(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Half a job\nDo it.\n")
+	type mainResult struct {
+		stdout, stderr string
+		code           int
+	}
+	done := make(chan mainResult, 1)
+	go func() {
+		o, e, c := runMain(t, "write", "--task", task, "--repo", repo)
+		done <- mainResult{o, e, c}
+	}()
+	c := <-stop
+	waitFile(t, hang)
+	c <- syscall.SIGTERM
+	var r mainResult
+	select {
+	case r = <-done:
+	case <-time.After(60 * time.Second):
+		t.Fatal("baton did not stop the worker")
+	}
+	if r.code == 0 || !strings.Contains(r.stderr, "interrupted: baton got terminated") {
+		t.Fatalf("code %d, stderr:\n%s", r.code, r.stderr)
+	}
+	id := runID(t, state)
+	res := loadResult(t, state, id)
+	if res["status"] != "failed" || !strings.Contains(res["error"].(string), "baton write --continue "+id) {
+		t.Errorf("record: %v", res)
+	}
+	branch, _ := res["branch"].(string)
+	if files := gitCmd(t, repo, "show", "--name-only", "--format=", branch); !strings.Contains(files, "half-work.txt") {
+		t.Errorf("the half-done edit is not committed on %s: %q", branch, files)
+	}
+	// the round can be continued: the next round runs on the same worktree
+	t.Setenv("BATON_FAKE_HANG", "")
+	more := filepath.Join(t.TempDir(), "MORE.md")
+	writeFile(t, more, "# Finish\nFinish it.\n")
+	if _, stderr, code := runMain(t, "write", "--continue", id, "--task", more); code != 0 {
+		t.Fatalf("continue: code %d, stderr %s", code, stderr)
+	}
+	if res := loadResult(t, state, id); res["status"] != "done" || res["error"] != nil {
+		t.Errorf("after continue: %v", res)
+	}
+}
+
+// TestInterruptedExploreFails: an interrupted read-only run is recorded as failed with
+// the note, and the worker is not retried or failed over.
+func TestInterruptedExploreFails(t *testing.T) {
+	state := setup(t)
+	logDir := t.TempDir()
+	t.Setenv("BATON_FAKE_LOG", logDir)
+	hang := filepath.Join(t.TempDir(), "hanging")
+	t.Setenv("BATON_FAKE_HANG", hang)
+	stop := stopWith(t)
+	task := filepath.Join(t.TempDir(), "Q.md")
+	writeFile(t, task, "# Question\nWhat?\n")
+	done := make(chan int, 1)
+	go func() { _, _, c := runMain(t, "explore", "--task", task, "--dir", t.TempDir()); done <- c }()
+	c := <-stop
+	waitFile(t, hang)
+	c <- os.Interrupt
+	select {
+	case code := <-done:
+		if code == 0 {
+			t.Error("an interrupted explore exited 0")
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatal("baton did not stop the worker")
+	}
+	res := loadResult(t, state, runID(t, state))
+	if res["status"] != "failed" || !strings.Contains(res["error"].(string), "interrupted") {
+		t.Errorf("record: %v", res)
+	}
+	if calls, _ := os.ReadFile(filepath.Join(logDir, "calls.log")); strings.Count(string(calls), "call") != 1 {
+		t.Errorf("the worker ran %d times, want once", strings.Count(string(calls), "call"))
 	}
 }

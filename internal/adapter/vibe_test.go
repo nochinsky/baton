@@ -105,6 +105,33 @@ func TestVibeLimitOutcome(t *testing.T) {
 	}
 }
 
+// TestVibeLimitKeepsStderr: a run that hit one of vibe's limits before reporting a
+// status reads "timed out" but keeps stderr's tail as its error, and a quota message
+// there still marks the worker spent.
+func TestVibeLimitKeepsStderr(t *testing.T) {
+	dir := t.TempDir()
+	stderr := filepath.Join(dir, "stderr.log")
+	if err := os.WriteFile(stderr, []byte("Stopped: token limit of 100 reached\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oc := (vibe{}).ParseOutcome(3, "half a report\n", dir, stderr)
+	if oc.Status != types.StatusTimedOut || oc.Error != "Stopped: token limit of 100 reached" {
+		t.Errorf("status %q error %q", oc.Status, oc.Error)
+	}
+	if err := os.WriteFile(stderr, []byte("Error: out of vibe allowance for this month\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oc = (vibe{}).ParseOutcome(3, "", dir, stderr)
+	if oc.Status != types.StatusTimedOut || oc.Spent != types.SpentQuota {
+		t.Errorf("status %q spent %q", oc.Status, oc.Spent)
+	}
+	// a reported status keeps no error: the run itself said how it went
+	oc = (vibe{}).ParseOutcome(3, "r\nSTATUS: partial\n", dir, stderr)
+	if oc.Status != types.StatusPartial || oc.Error != "" {
+		t.Errorf("status %q error %q", oc.Status, oc.Error)
+	}
+}
+
 func TestFailureErrorIsStderrTail(t *testing.T) {
 	dir := t.TempDir()
 	stderr := filepath.Join(dir, "stderr.log")

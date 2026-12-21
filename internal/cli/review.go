@@ -185,7 +185,7 @@ func inlineChange(b *strings.Builder, c changeReview) error {
 	}
 	b.Write(diff)
 	if len(excluded) > 0 {
-		fmt.Fprintf(b, "\n\n[Left out of the diff above because the paths look like secrets (or a secret was renamed to or from them): %s]\n", strings.Join(excluded, ", "))
+		fmt.Fprintf(b, "\n\n[Left out of the diff above because the paths look like secrets (or a secret was renamed to or from them). Don't open, diff or quote them: %s]\n", strings.Join(excluded, ", "))
 	}
 	return nil
 }

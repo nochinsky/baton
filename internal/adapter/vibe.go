@@ -113,7 +113,9 @@ func (vibe) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome 
 	status, hasStatus := reportStatus(report)
 	if !hasStatus {
 		switch {
-		case code != 0 && code != 3, report == "":
+		case code != 0, report == "":
+			// Exit 3 too: it becomes "timed out" below, after the failure block has
+			// kept stderr's explanation.
 			status = types.StatusFailed
 		default:
 			status = types.StatusUnknown
@@ -161,12 +163,12 @@ func (vibe) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome 
 		// Without an export that names a limit (vibe died before writing it, or the
 		// outcome names no limit) the old assumption stands: the time limit. A
 		// reported status is kept and the limit recorded separately; no STATUS line
-		// means the run timed out.
+		// means the run timed out (after the failure block below, which keeps
+		// stderr's explanation and still notices a spent quota).
 		oc.Limit = vibeLimit(exportOutcome)
 		if oc.Limit == "" {
 			oc.Limit = types.LimitTime
 		}
-		oc.Status = oc.Status.WithLimit()
 	}
 	if oc.Status == types.StatusFailed {
 		text := stderrText(stderrLog)
@@ -178,6 +180,9 @@ func (vibe) ParseOutcome(code int, stdout, outputDir, stderrLog string) Outcome 
 		if oc.Spent != "" {
 			oc.ResetAt = vibeResetAt(oc.Error)
 		}
+	}
+	if code == 3 {
+		oc.Status = oc.Status.WithLimit()
 	}
 	return oc
 }

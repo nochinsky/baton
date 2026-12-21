@@ -28,6 +28,18 @@ var hiddenFiles = []string{
 	".gemini/oauth_creds.json", // Gemini CLI's Google sign-in; agy uses the keyring instead
 }
 
+// hiddenSockets are system sockets masked with /dev/null when they exist: --ro-bind
+// does not stop connect() on a socket, and a container or VM daemon's socket gives
+// whoever reaches it the host (a privileged container with / mounted). The user's
+// own sockets live in XDG_RUNTIME_DIR, which is hidden whole.
+var hiddenSockets = []string{
+	"/run/docker.sock", "/var/run/docker.sock",
+	"/run/podman/podman.sock", "/run/containerd/containerd.sock",
+	"/run/libvirt/libvirt-sock", "/run/libvirt/virtqemud-sock",
+	"/var/lib/incus/unix.socket", "/var/lib/lxd/unix.socket",
+	"/var/snap/lxd/common/lxd/unix.socket",
+}
+
 // dropped reports whether the environment variable name looks like a secret, belongs
 // to the coordinator's own tooling, or would let the worker open a window on the
 // user's desktop, as vibe-readonly's case patterns did.
@@ -47,6 +59,10 @@ func dropped(name string) bool {
 		return true
 	}
 	if name == "SSH_AUTH_SOCK" || name == "GPG_AGENT_INFO" {
+		return true
+	}
+	// Where a container daemon listens, which may be a TCP address no mask covers.
+	if name == "DOCKER_HOST" || name == "CONTAINER_HOST" {
 		return true
 	}
 	// The session bus reaches the unlocked keyring: Command sets the address itself for
@@ -139,6 +155,18 @@ func Command(workdir string, rw []string, needs adapter.Needs, argv []string) (f
 		}
 		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
 			full = append(full, "--ro-bind", "/dev/null", p)
+		}
+	}
+	masked := map[string]bool{}
+	for _, p := range hiddenSockets {
+		// /var/run is usually a link to /run: mask the real path, once.
+		real, err := filepath.EvalSymlinks(p)
+		if err != nil || masked[real] {
+			continue
+		}
+		if info, err := os.Stat(real); err == nil && info.Mode()&os.ModeSocket != 0 {
+			full = append(full, "--ro-bind", "/dev/null", real)
+			masked[real] = true
 		}
 	}
 	for _, p := range needs.RW {

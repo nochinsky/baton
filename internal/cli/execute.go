@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -110,13 +111,29 @@ var retryWait = 10 * time.Second
 // it.
 var timeLimitGrace = 60 * time.Second
 
+// notifyStop routes the signals that stop baton (Ctrl-C, a kill, a closed terminal) to
+// c while a worker runs; tests replace it to send their own.
+var notifyStop = func(c chan<- os.Signal) {
+	signal.Notify(c, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+}
+
+// interruptedError is runWorker's error when a signal stopped baton while the worker
+// ran: the worker was stopped and the round's record filled in, so a write run's edits
+// can still be committed for --continue.
+type interruptedError struct{ sig os.Signal }
+
+func (e interruptedError) Error() string {
+	return fmt.Sprintf("interrupted: baton got %v before the worker finished (if a shell tool's time limit stopped baton, run baton commands in the background or with a longer limit)", e.sig)
+}
+
 // attemptResult is one run of the worker command.
 type attemptResult struct {
-	outcome  adapter.Outcome
-	code     int
-	stdout   string
-	seconds  float64 // running time, from after the slot was acquired to the exit
-	deadline bool    // baton's own time limit fired
+	outcome     adapter.Outcome
+	code        int
+	stdout      string
+	seconds     float64   // running time, from after the slot was acquired to the exit
+	deadline    bool      // baton's own time limit fired
+	interrupted os.Signal // a signal stopped baton (and so the worker) during the run
 }
 
 // runWorker runs one round of the worker in the sandbox and fills res with the outcome,
@@ -231,6 +248,23 @@ func runWorker(req runRequest) (string, error) {
 		started := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(seconds)*time.Second+timeLimitGrace)
 		defer cancel()
+		// A signal that would stop baton (the lead's shell tool timing out, Ctrl-C)
+		// stops the worker instead, as the deadline does, and baton goes on to record
+		// the round: killed outright, it would leave a run with no result and a write
+		// run's edits uncommitted. Only while the worker runs: a signal during a slot
+		// wait or after the round stops baton as usual.
+		sigs := make(chan os.Signal, 1)
+		notifyStop(sigs)
+		watched := make(chan os.Signal, 1)
+		go func() {
+			select {
+			case s := <-sigs:
+				watched <- s
+				cancel()
+			case <-ctx.Done():
+				watched <- nil
+			}
+		}()
 		cmd := exec.CommandContext(ctx, full[0], full[1:]...)
 		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 		cmd.WaitDelay = 30 * time.Second
@@ -260,15 +294,29 @@ func runWorker(req runRequest) (string, error) {
 		cmd.Stderr = errFile
 		runErr := cmd.Run()
 		result.seconds = time.Since(started).Seconds()
-		result.deadline = ctx.Err() != nil
+		result.deadline = errors.Is(ctx.Err(), context.DeadlineExceeded)
+		cancel()
+		result.interrupted = <-watched
+		signal.Stop(sigs)
+		if result.interrupted == nil {
+			// A signal that came in as the worker exited is still the user's.
+			select {
+			case s := <-sigs:
+				result.interrupted = s
+			default:
+			}
+		}
+		if result.interrupted != nil {
+			result.deadline = false
+		}
 		result.code = 0
 		if runErr != nil {
 			var ee *exec.ExitError
 			switch {
 			case errors.As(runErr, &ee):
 				result.code = ee.ExitCode()
-			case result.deadline:
-				result.code = -1 // baton's deadline ended the run, not an exit code
+			case result.deadline || result.interrupted != nil:
+				result.code = -1 // baton ended the run, not an exit code
 			default:
 				return result, runErr
 			}
@@ -291,7 +339,7 @@ func runWorker(req runRequest) (string, error) {
 	}
 	final := first
 	running := first.seconds
-	if first.outcome.Transient {
+	if first.outcome.Transient && first.interrupted == nil {
 		// A transient failure (e.g. the OS keyring timed out): wait, then run the
 		// same round once more in a fresh export dir. The second outcome is final.
 		time.Sleep(retryWait)
@@ -327,6 +375,20 @@ func runWorker(req runRequest) (string, error) {
 	// stick to a round that went well.
 	req.res.Error = final.outcome.Error
 	req.res.Spent = final.outcome.Spent
+	if final.interrupted != nil {
+		// Stopped from outside, not by the worker: failed, whatever the cut-off output
+		// parsed as, and no cooldown or failover. The caller saves the record (a write
+		// run commits its edits first).
+		ierr := interruptedError{final.interrupted}
+		req.res.Status = types.StatusFailed
+		req.res.Limit = ""
+		req.res.Spent = ""
+		req.res.Error = ierr.Error()
+		if req.mode == types.ModeWrite {
+			req.res.Error += fmt.Sprintf("; the edits so far are committed to the run's branch: `baton write --continue %s --task MORE.md` goes on from there", req.res.ID)
+		}
+		return report, ierr
+	}
 	// A spent outcome (quota or rate limit) puts the worker in a cooldown and says so
 	// in the run's error; a read-only run picked by --to auto moves to the next worker
 	// (rerunSpent), a write run does not.
@@ -622,7 +684,7 @@ func cmdWrite(cfg config.Config, args []string) error {
 		slot.Release()
 	}
 	if err != nil {
-		return failRun(res, err)
+		return failWrite(res, w.Name, err)
 	}
 	return finishWrite(cfg, res, w.Name, report, *reviewFlag, *byFlag)
 }
@@ -690,7 +752,7 @@ func continueWrite(cfg config.Config, b *budget, id string, task []byte, review 
 		mode: types.ModeWrite, budget: *b,
 	})
 	if err != nil {
-		return failRun(res, err)
+		return failWrite(res, w.Name, err)
 	}
 	// The follow-up joins task.md once the round is committed and saved (a round that
 	// failed before that must not leave it behind, or a retry would add it twice), and
@@ -719,6 +781,20 @@ func finishWrite(cfg config.Config, res *run.Record, worker, report string, revi
 		return err
 	}
 	return presentWrite(cfg, res, report, review, by)
+}
+
+// failWrite ends a write round that returned err. An interrupted round (runWorker
+// filled in its record) still gets its edits committed, so --continue can go on from
+// them; any other error fails the run as before.
+func failWrite(res *run.Record, worker string, err error) error {
+	var ie interruptedError
+	if !errors.As(err, &ie) {
+		return failRun(res, err)
+	}
+	if cerr := commitWrite(res, worker); cerr != nil {
+		return cerr
+	}
+	return err
 }
 
 // commitWrite commits the worker's edits to the run's branch and saves the record; when

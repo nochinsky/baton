@@ -95,8 +95,8 @@ func TestSpentRateEndToEnd(t *testing.T) {
 }
 
 // TestExplicitToOnCoolingWorkerWarns is milestone 6a: an explicit --to on a cooling
-// worker still runs (explicit means explicit), but first prints the stderr note; the
-// default pick prints nothing.
+// worker still runs (explicit means explicit), but first prints the stderr note; so
+// does the default pick, which would otherwise rerun a cooling worker in silence.
 func TestExplicitToOnCoolingWorkerWarns(t *testing.T) {
 	setup(t)
 	until := float64(time.Now().Unix()) + 1800
@@ -116,13 +116,13 @@ func TestExplicitToOnCoolingWorkerWarns(t *testing.T) {
 	if !strings.Contains(stdout, `"status": "done"`) {
 		t.Errorf("the explicit run did not happen:\n%s", stdout)
 	}
-	// no --to: the default pick prints no warning
+	// no --to: the default pick warns the same way
 	_, stderr, code = runMain(t, "explore", "--task", task, "--dir", t.TempDir())
 	if code != 0 {
 		t.Fatalf("code %d, stderr %s", code, stderr)
 	}
-	if strings.Contains(stderr, "cooling down") {
-		t.Errorf("the default pick warned:\n%s", stderr)
+	if !strings.Contains(stderr, want) {
+		t.Errorf("the default pick did not warn:\n%s", stderr)
 	}
 }
 

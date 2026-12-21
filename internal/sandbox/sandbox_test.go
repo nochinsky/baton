@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -214,6 +215,8 @@ func TestDropped(t *testing.T) {
 		"token":                         true, // case-insensitive: github_token is a secret too
 		"github_token":                  true,
 		"MYTOKENIZING":                  true,
+		"DOCKER_HOST":                   true,
+		"CONTAINER_HOST":                true,
 		"XDG_SESSION_TYPE":              false,
 		"VIBE_SESSION_LOGGING__ENABLED": false,
 	} {
@@ -435,5 +438,48 @@ func TestCommandKillsWholeTree(t *testing.T) {
 	}
 	if n := alive(); n > 0 {
 		t.Errorf("%d worker processes outlived bwrap", n)
+	}
+}
+
+// TestCommandMasksSockets: a container daemon's socket is masked with /dev/null, since a
+// read-only bind does not stop connect(); a path linking to one is masked once, at its
+// real path, and a regular file or a missing path at a listed name is left alone.
+func TestCommandMasksSockets(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "docker.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	link := filepath.Join(dir, "var-run-docker.sock")
+	if err := os.Symlink(sock, link); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(dir, "plain.sock")
+	if err := os.WriteFile(plain, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := hiddenSockets
+	hiddenSockets = []string{sock, link, plain, filepath.Join(dir, "missing.sock")}
+	t.Cleanup(func() { hiddenSockets = old })
+	argv, _, cleanup, err := Command(t.TempDir(), nil, adapter.Needs{}, []string{"vibe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	n := 0
+	for i := range argv {
+		if i+2 < len(argv) && argv[i] == "--ro-bind" && argv[i+1] == "/dev/null" && strings.HasPrefix(argv[i+2], dir) {
+			n++
+			if argv[i+2] != sock {
+				t.Errorf("masked %s, want only %s", argv[i+2], sock)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d socket masks, want 1: %q", n, argv)
 	}
 }

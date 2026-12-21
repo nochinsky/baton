@@ -297,12 +297,13 @@ func parseID(fs *flag.FlagSet, args []string) (string, error) {
 // tier (routeAuto) and holds the picked worker's slot, which the caller releases when
 // the run returns; dir is the write run's repo or the read-only run's workdir, which
 // routeAuto checks opt-outs against. An explicit --to on a cooling worker still
-// runs (explicit means explicit), with a note on stderr first.
+// runs (explicit means explicit), with a note on stderr first; so does the default.
 func pickWorker(cfg config.Config, to, dir string) (config.Worker, *run.Slot, error) {
 	if to == "auto" {
 		return routeAuto(cfg, dir, nil)
 	}
 	if to == "" {
+		warnCooling(cfg.Workers[0].Name)
 		return cfg.Workers[0], nil, nil
 	}
 	w, err := findWorker(cfg, to)
@@ -342,8 +343,8 @@ func coolTimeAt(until float64, now time.Time) string {
 	return t.Format("Mon Jan 2 15:04")
 }
 
-// warnCooling prints the stderr note when name is cooling down; an explicit pick still
-// runs (explicit means explicit).
+// warnCooling prints the stderr note when name is cooling down; an explicit or default
+// pick still runs (explicit means explicit; the default is what the user configured).
 func warnCooling(name string) {
 	if until, reason, ok := run.Cooldown(name); ok {
 		fmt.Fprintf(os.Stderr, "baton: %s is cooling down until %s (%s); running it anyway\n", name, coolTime(until), reason)

@@ -20,7 +20,9 @@ func init() { fakeCLIs["vibe"] = func() int { return fakeVibe(os.Args[1:]) } }
 // the OS keyring timeout on stderr. BATON_FAKE_OUTCOME adds an "outcome" field to the
 // export (time_limit, token_limit, turn_limit, ...), as vibe writes for a run that hit
 // one of its limits. BATON_FAKE_STDERR fails the run at once with that text on stderr
-// (and exit 1), as a real CLI's account limit would print.
+// (and exit 1), as a real CLI's account limit would print. BATON_FAKE_HANG names a file:
+// in write mode the fake writes half its work, creates that file and then hangs until
+// it is killed.
 func fakeVibe(args []string) int {
 	var promptFile, workdir, outputDir string
 	for i := 0; i < len(args); i++ {
@@ -51,6 +53,14 @@ func fakeVibe(args []string) int {
 			f.WriteString("call\n")
 			f.Close()
 		}
+	}
+	if hang := os.Getenv("BATON_FAKE_HANG"); hang != "" {
+		if workdir != "" {
+			os.WriteFile(filepath.Join(workdir, "half-work.txt"), []byte("half done\n"), 0o644)
+		}
+		os.WriteFile(hang, []byte("hanging\n"), 0o644)
+		time.Sleep(time.Minute)
+		return 0
 	}
 	if s := os.Getenv("BATON_FAKE_SLEEP"); s != "" {
 		if n, err := strconv.Atoi(s); err == nil {
