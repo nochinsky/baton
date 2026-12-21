@@ -153,7 +153,23 @@ linked in; build leftovers (`__pycache__`, `*.pyc`, tool caches) are never commi
      is moved once to the next pick; a write run is not (its worktree and partial edits stay
      with the worker that made them). `challenge --to auto` never picks the lead's own
      worker. The lead still chooses workers itself by default.
-7. **`baton mcp`.** The commands above as MCP tools.
+7. **Onboarding and self-review** (done). Shaped by the first real setup by a lead:
+   - `baton setup` with a person at the terminal asks instead of guessing: it probes every
+     agent CLI found (a one-word task; a CLI that isn't signed in is dropped), asks each
+     plan's allowance (large: cheap, small: scarce, or skip) and who leads. Plain `baton`
+     with no config runs it first, so getting started is install, then `baton`. Without a
+     terminal (a lead's shell, a script) it writes one worker per CLI found, as before.
+   - `baton review --changes` gives a repo's working tree (against HEAD, or `--base REF`)
+     to another vendor's worker, read-only, with the same secret filter as a run's review;
+     it is built from a temporary index, so the user's index and files are untouched. The
+     lead's guide asks for it before a change the lead made itself is called done: what a
+     Claude Code Stop hook did for one CLI, for any lead.
+   - `baton -- ARGS` passes ARGS to the lead's CLI (`baton -- --resume`).
+   - The guide's "playing the team you have": what the lead does with one cheap worker of
+     another vendor, with three or more, with free workers, with only scarce ones, or with
+     none. Worker prompts say to do the work, never hand it on: a user's own instructions to
+     delegate (a CLAUDE.md rule) must not send a worker's task to yet another agent.
+8. **`baton mcp`.** The commands above as MCP tools, if leads turn out to need them.
 
 ## Open questions
 
