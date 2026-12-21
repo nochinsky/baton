@@ -49,6 +49,11 @@ func dropped(name string) bool {
 	if name == "SSH_AUTH_SOCK" || name == "GPG_AGENT_INFO" {
 		return true
 	}
+	// The session bus reaches the unlocked keyring: Command sets the address itself for
+	// a worker that is given the bus, and no other worker gets one.
+	if strings.HasPrefix(name, "DBUS_SESSION_BUS") || strings.HasPrefix(name, "DBUS_STARTER") {
+		return true
+	}
 	// No worker ever gets a display: a CLI that can't find its sign-in may try to open
 	// a browser, which inside the read-only sandbox pops up a broken window on the
 	// user's desktop.
@@ -105,9 +110,11 @@ func Command(workdir string, rw []string, needs adapter.Needs, argv []string) (f
 	// The session bus only when the adapter asked for it and the socket exists: the bus
 	// reaches the unlocked keyring, and binding a missing socket fails bwrap.
 	busSock := filepath.Join(runDir, "bus")
+	busBound := false
 	if needs.Bus {
 		if _, err := os.Stat(busSock); err == nil {
 			full = append(full, "--bind", busSock, busSock)
+			busBound = true
 		}
 	}
 	// A path the adapter asks for writable must not be masked by the hidden lists:
@@ -190,6 +197,13 @@ func Command(workdir string, rw []string, needs adapter.Needs, argv []string) (f
 		"TMPDIR":                  priv,
 		"XDG_CACHE_HOME":          filepath.Join(priv, "cache"),
 		"npm_config_cache":        filepath.Join(priv, "npm"),
+	}
+	// The bus address is never inherited (dropped): a worker given the bus gets one
+	// pointing at the socket bound above, so it works even when baton itself was started
+	// without one; any other worker gets none, so an abstract-socket bus (which no tmpfs
+	// hides) is not handed to it either.
+	if busBound {
+		set["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + busSock
 	}
 	for k, v := range needs.Env {
 		set[k] = v

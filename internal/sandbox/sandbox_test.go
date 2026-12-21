@@ -170,7 +170,7 @@ func TestCommand(t *testing.T) {
 		t.Errorf("npm_config_cache not under TMPDIR")
 	}
 	// the set names come last, in sorted order
-	wantTail := []string{"BROWSER", "PYTHONDONTWRITEBYTECODE", "TMPDIR", "VIBE_SESSION_LOGGING__ENABLED", "XDG_CACHE_HOME", "npm_config_cache"}
+	wantTail := []string{"BROWSER", "DBUS_SESSION_BUS_ADDRESS", "PYTHONDONTWRITEBYTECODE", "TMPDIR", "VIBE_SESSION_LOGGING__ENABLED", "XDG_CACHE_HOME", "npm_config_cache"}
 	if len(env) < len(wantTail) {
 		t.Fatalf("env too short: %v", env)
 	}
@@ -249,7 +249,11 @@ func TestCommandBus(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			argv, _, cleanup, err := Command(workdir, nil, adapter.Needs{Bus: tc.bus}, []string{"vibe"})
+			// the parent's own bus address (here an abstract socket no tmpfs hides) is
+			// never inherited
+			t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:abstract=/tmp/dbus-parent")
+			t.Setenv("DBUS_STARTER_ADDRESS", "unix:abstract=/tmp/dbus-parent")
+			argv, env, cleanup, err := Command(workdir, nil, adapter.Needs{Bus: tc.bus}, []string{"vibe"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -259,6 +263,19 @@ func TestCommandBus(t *testing.T) {
 			}
 			if got := containsSubslice(argv, "--bind", busSock, busSock); got != tc.want {
 				t.Errorf("bus bind present = %v, want %v: %q", got, tc.want, argv)
+			}
+			var busEnv []string
+			for _, e := range env {
+				if strings.HasPrefix(e, "DBUS_") {
+					busEnv = append(busEnv, e)
+				}
+			}
+			want := []string(nil)
+			if tc.want {
+				want = []string{"DBUS_SESSION_BUS_ADDRESS=unix:path=" + busSock}
+			}
+			if !slices.Equal(busEnv, want) {
+				t.Errorf("bus env %q, want %q", busEnv, want)
 			}
 		})
 	}

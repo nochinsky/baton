@@ -232,6 +232,36 @@ func TestReviewChangesSkipsLargeDiff(t *testing.T) {
 	}
 }
 
+// TestReviewChangesLargeDiffWithSecret: a diff too large to inline that holds a
+// secret-looking file names it as one to leave alone, and the secret's content is not
+// in the prompt.
+func TestReviewChangesLargeDiffWithSecret(t *testing.T) {
+	old := maxInlineDiff
+	maxInlineDiff = 10
+	t.Cleanup(func() { maxInlineDiff = old })
+	_, repo := setupReview(t)
+	t.Setenv("BATON_FAKE_VERDICT", "ship")
+	logDir := t.TempDir()
+	t.Setenv("BATON_FAKE_LOG", logDir)
+	writeFile(t, filepath.Join(repo, "x.txt"), "a change larger than ten bytes\n")
+	writeFile(t, filepath.Join(repo, ".env"), "SECRET=hunter2\n")
+	_, stderr, code := runMain(t, "review", "--changes", "--repo", repo)
+	if code != 0 {
+		t.Fatalf("review --changes: code %d, stderr %s", code, stderr)
+	}
+	prompt, err := os.ReadFile(filepath.Join(logDir, "prompt.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := string(prompt)
+	if !strings.Contains(p, "too large to inline") || !strings.Contains(p, "Don't open, diff or quote them: .env") {
+		t.Errorf("prompt doesn't name .env to leave alone:\n%s", p)
+	}
+	if strings.Contains(p, "hunter2") {
+		t.Errorf("the secret is in the prompt:\n%s", p)
+	}
+}
+
 func TestReviewChangesErrors(t *testing.T) {
 	state, repo := setupReview(t)
 	// no changes

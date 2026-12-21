@@ -305,7 +305,9 @@ func TestStatusText(t *testing.T) {
 		{types.StatusFailed, "", "failed"},
 		{types.StatusUnknown, "", "unknown"},
 		{types.StatusTimedOut, "", "timed out"},
-		{types.StatusTimedOut, types.LimitTime, "timed out"}, // the suffix only follows a reported status
+		{types.StatusTimedOut, types.LimitTime, "timed out"},
+		{types.StatusTimedOut, types.LimitTokens, "timed out, hit the token limit"},
+		{types.StatusTimedOut, types.LimitTurns, "timed out, hit the turn limit"},
 		{types.StatusFailed, types.LimitTime, "failed"},
 		{"", "", ""},
 	} {

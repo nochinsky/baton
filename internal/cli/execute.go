@@ -514,6 +514,13 @@ func cmdWrite(cfg config.Config, args []string) error {
 		return err
 	}
 	if *contFlag != "" {
+		// A follow-up round keeps the run's own repo, base and id: saying otherwise
+		// would look like it took effect.
+		for name, v := range map[string]string{"--repo": *repoFlag, "--base": *baseFlag, "--id": b.id} {
+			if v != "" {
+				return usageError{name + " does not go with --continue: the round uses the run's own"}
+			}
+		}
 		return continueWrite(cfg, &b, *contFlag, task, *reviewFlag, *byFlag)
 	}
 	if *repoFlag == "" {

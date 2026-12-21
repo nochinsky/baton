@@ -116,6 +116,15 @@ func StatusText(status types.Status, limit string) string {
 			if word != "" {
 				return string(status) + ", hit the " + word + " limit"
 			}
+		case types.StatusTimedOut:
+			// No STATUS line because a token or turn cap stopped it, not the clock: say
+			// which, or the user raises --time-limit and hits the same cap again.
+			switch limit {
+			case types.LimitTokens:
+				return string(status) + ", hit the token limit"
+			case types.LimitTurns:
+				return string(status) + ", hit the turn limit"
+			}
 		}
 	}
 	return string(status)

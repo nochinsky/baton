@@ -725,3 +725,17 @@ func TestReviewChangesNoCommits(t *testing.T) {
 		t.Errorf("code %d, stderr %s", code, stderr)
 	}
 }
+
+// TestContinueRejectsRepoBaseID: --repo, --base and --id don't go with --continue.
+func TestContinueRejectsRepoBaseID(t *testing.T) {
+	setup(t)
+	task := filepath.Join(t.TempDir(), "T.md")
+	writeFile(t, task, "# T\n")
+	for _, extra := range [][]string{{"--repo", "."}, {"--base", "HEAD"}, {"--id", "x"}} {
+		args := append([]string{"write", "--continue", "someid", "--task", task}, extra...)
+		_, stderr, code := runMain(t, args...)
+		if code != 2 || !strings.Contains(stderr, extra[0]+" does not go with --continue") {
+			t.Errorf("%v: code %d, stderr %s", extra, code, stderr)
+		}
+	}
+}

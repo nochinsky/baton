@@ -133,15 +133,14 @@ type changeReview struct {
 	show string
 }
 
-// inlineChange writes the change's diff into b, with the size limit and the secret
-// filter every review shares: a diff over maxInlineDiff is not inlined (the prompt
-// points at c.show instead), and files whose paths look like secrets — and both sides
-// of a rename where either side matches — are left out of an inlined diff and named.
+// inlineChange writes the change's diff into b, with the secret filter and the size limit
+// every review shares: files whose paths look like secrets — and both sides of a rename
+// where either side matches — are left out and named; a filtered diff still over
+// maxInlineDiff is not inlined (the prompt points at c.show, and names the files to
+// leave alone).
 func inlineChange(b *strings.Builder, c changeReview) error {
-	if len(c.diff) > maxInlineDiff {
-		fmt.Fprintf(b, "The diff is %d bytes, too large to inline here; %s.\n", len(c.diff), c.show)
-		return nil
-	}
+	// The secret filter comes first, so a diff too large to inline never sends the
+	// reviewer to the unfiltered one.
 	leaveOut := map[string]bool{}
 	for _, f := range c.files {
 		if secretRE.MatchString(f) {
@@ -169,16 +168,25 @@ func inlineChange(b *strings.Builder, c changeReview) error {
 			included = append(included, f)
 		}
 	}
-	if len(excluded) == 0 {
-		b.Write(c.diff)
+	diff := c.diff
+	if len(excluded) > 0 {
+		filtered, err := c.diffPaths(included)
+		if err != nil {
+			return err
+		}
+		diff = filtered
+	}
+	if len(diff) > maxInlineDiff {
+		fmt.Fprintf(b, "The diff is %d bytes, too large to inline here; %s.\n", len(diff), c.show)
+		if len(excluded) > 0 {
+			fmt.Fprintf(b, "Leave these files out of it: their paths look like secrets (or a secret was renamed to or from them). Don't open, diff or quote them: %s\n", strings.Join(excluded, ", "))
+		}
 		return nil
 	}
-	filtered, err := c.diffPaths(included)
-	if err != nil {
-		return err
+	b.Write(diff)
+	if len(excluded) > 0 {
+		fmt.Fprintf(b, "\n\n[Left out of the diff above because the paths look like secrets (or a secret was renamed to or from them): %s]\n", strings.Join(excluded, ", "))
 	}
-	b.Write(filtered)
-	fmt.Fprintf(b, "\n\n[Left out of the diff above because the paths look like secrets (or a secret was renamed to or from them): %s]\n", strings.Join(excluded, ", "))
 	return nil
 }
 
