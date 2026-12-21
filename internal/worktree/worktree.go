@@ -117,6 +117,10 @@ var errWorktreeGone = errors.New("the worktree is gone (cleaned or deleted)")
 // add` wrote, whose gitdir is <the repo's git common dir>/worktrees/<name>. A worktree
 // (or .git file) that does not exist is not tampering: errWorktreeGone says so.
 func checkGitDir(repo, wt string) error {
+	if wt == "" {
+		// A run that never got a worktree: never look for .git relative to the cwd.
+		return errWorktreeGone
+	}
 	changed := errors.New("the worktree's .git was changed; not running git in it")
 	gitFile := filepath.Join(wt, ".git")
 	info, err := os.Lstat(gitFile)

@@ -798,3 +798,13 @@ func TestCleanRunWithoutWorktree(t *testing.T) {
 		t.Errorf("cleaned %q", res.Cleaned)
 	}
 }
+
+// TestCheckGitDirEmptyWorktree: a record with no worktree path never makes the check
+// look for .git relative to the current directory.
+func TestCheckGitDirEmptyWorktree(t *testing.T) {
+	repo := newRepo(t)
+	t.Chdir(repo) // a repo with a real .git, where a cwd-relative check would look
+	if err := checkGitDir(repo, ""); !errors.Is(err, errWorktreeGone) {
+		t.Errorf("err %v, want errWorktreeGone", err)
+	}
+}

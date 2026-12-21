@@ -500,3 +500,32 @@ func TestCommandMissingRunDir(t *testing.T) {
 		t.Errorf("argv names the missing run dir: %q", argv)
 	}
 }
+
+// TestCommandHidesOtherCLIsSignIns: Codex's and opencode's sign-in files are masked in
+// every worker's sandbox like the others'.
+func TestCommandHidesOtherCLIsSignIns(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	var files []string
+	for _, f := range []string{".codex/auth.json", ".local/share/opencode/auth.json"} {
+		p := filepath.Join(home, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, p)
+	}
+	argv, _, cleanup, err := Command(t.TempDir(), nil, adapter.Needs{}, []string{"vibe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	for _, p := range files {
+		if !containsSubslice(argv, "--ro-bind", "/dev/null", p) {
+			t.Errorf("%s not masked: %q", p, argv)
+		}
+	}
+}

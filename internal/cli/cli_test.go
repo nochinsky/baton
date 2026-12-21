@@ -1651,3 +1651,24 @@ func TestDeadRunShowsInterrupted(t *testing.T) {
 		t.Errorf("watch:\n%s", frame)
 	}
 }
+
+// TestNoWorktreeRunApplyDiff: a write run that failed before its worktree existed (a bad
+// --base) says so on apply and diff, and clean has nothing to remove.
+func TestNoWorktreeRunApplyDiff(t *testing.T) {
+	state := setup(t)
+	repo := newRepo(t)
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Task\nDo it.\n")
+	if _, _, code := runMain(t, "write", "--task", task, "--repo", repo, "--base", "no-such-ref"); code == 0 {
+		t.Fatal("write with a bad --base succeeded")
+	}
+	id := runID(t, state)
+	for _, cmd := range []string{"apply", "diff"} {
+		if _, stderr, code := runMain(t, cmd, id); code == 0 || !strings.Contains(stderr, "never got a worktree") {
+			t.Errorf("%s: code %d, stderr %s", cmd, code, stderr)
+		}
+	}
+	if stdout, stderr, code := runMain(t, "clean", id); code != 0 || !strings.Contains(stdout, "Nothing to remove") {
+		t.Errorf("clean: code %d, stdout %s, stderr %s", code, stdout, stderr)
+	}
+}

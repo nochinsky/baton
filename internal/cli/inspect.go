@@ -69,6 +69,9 @@ func cmdDiff(args []string) error {
 	if res.Mode != types.ModeWrite {
 		return fmt.Errorf("only write runs have a diff")
 	}
+	if res.Worktree == "" {
+		return fmt.Errorf("run %s never got a worktree: it failed before (see `baton show %s`)", res.ID, res.ID)
+	}
 	if res.Cleaned != "" {
 		return fmt.Errorf("run %s was cleaned; only a write run whose worktree still exists has a diff", res.ID)
 	}
@@ -99,6 +102,9 @@ func cmdApply(args []string) error {
 	}
 	if res.Mode != types.ModeWrite || res.Applied != 0 || res.Cleaned != "" {
 		return fmt.Errorf("only an unapplied write run with its worktree can be applied")
+	}
+	if res.Worktree == "" {
+		return fmt.Errorf("run %s never got a worktree: it failed before (see `baton show %s`)", res.ID, res.ID)
 	}
 	if err := worktree.Apply(res); err != nil {
 		// Apply commits hand edits in the worktree before it applies: keep the record

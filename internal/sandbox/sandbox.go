@@ -26,6 +26,10 @@ var hiddenFiles = []string{
 	".claude/.credentials.json", ".git-credentials", ".netrc", ".vibe/.env",
 	".config/git/credentials", ".npmrc", ".pypirc", ".cargo/credentials.toml",
 	".gemini/oauth_creds.json", // Gemini CLI's Google sign-in; agy uses the keyring instead
+	// Codex's and opencode's sign-ins. Their own workers still get them: Codex through
+	// a mount into its private CODEX_HOME (bwrap binds from the host, not the masked
+	// view), opencode through the writable bind of its data dir, which comes later.
+	".codex/auth.json", ".local/share/opencode/auth.json",
 }
 
 // hiddenSockets are system sockets masked with /dev/null when they exist: --ro-bind

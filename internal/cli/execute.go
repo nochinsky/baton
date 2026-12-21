@@ -255,6 +255,7 @@ func runWorker(req runRequest) (string, error) {
 		// wait or after the round stops baton as usual.
 		sigs := make(chan os.Signal, 1)
 		notifyStop(sigs)
+		defer signal.Stop(sigs) // also on the early returns below
 		watched := make(chan os.Signal, 1)
 		go func() {
 			select {
