@@ -1569,3 +1569,27 @@ func readText(t *testing.T, path string) string {
 	}
 	return string(data)
 }
+
+// TestNoRetryAfterDeadline: a worker that baton killed at its time limit is not retried,
+// even when its stderr reads as a transient failure: a retry would get a whole new time
+// limit.
+func TestNoRetryAfterDeadline(t *testing.T) {
+	state := setup(t)
+	old, oldWait := timeLimitGrace, retryWait
+	timeLimitGrace, retryWait = 300*time.Millisecond, time.Millisecond
+	t.Cleanup(func() { timeLimitGrace, retryWait = old, oldWait })
+	logDir := t.TempDir()
+	t.Setenv("BATON_FAKE_LOG", logDir)
+	t.Setenv("BATON_FAKE_TRANSIENT_HANG", "1")
+	task := filepath.Join(t.TempDir(), "SPEC.md")
+	writeFile(t, task, "# Explore\nWhat?\n")
+	if _, stderr, code := runMain(t, "explore", "--task", task, "--dir", t.TempDir(), "--time-limit", "1"); code != 0 {
+		t.Fatalf("code %d, stderr %s", code, stderr)
+	}
+	if calls, _ := os.ReadFile(filepath.Join(logDir, "calls.log")); strings.Count(string(calls), "call") != 1 {
+		t.Errorf("the worker ran %d times, want once", strings.Count(string(calls), "call"))
+	}
+	if res := loadResult(t, state, runID(t, state)); res["status"] != "timed out" {
+		t.Errorf("status: %v", res["status"])
+	}
+}

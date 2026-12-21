@@ -768,3 +768,33 @@ func TestChangeFilesNonASCII(t *testing.T) {
 		t.Errorf("diff limited to café.txt lacks its change:\n%s", diff)
 	}
 }
+
+// TestWorkingChangeBase: --base must name a commit, and an option-looking value never
+// reaches git diff's argv.
+func TestWorkingChangeBase(t *testing.T) {
+	repo := newRepo(t)
+	out := filepath.Join(t.TempDir(), "written")
+	for _, base := range []string{"--output=" + out, "no-such-ref", "HEAD:a.txt"} {
+		if _, err := WorkingChange(repo, base); err == nil {
+			t.Errorf("base %q was accepted", base)
+		}
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Error("git wrote the --output file")
+	}
+	if _, err := WorkingChange(repo, "HEAD"); err != nil {
+		t.Errorf("HEAD: %v", err)
+	}
+}
+
+// TestCleanRunWithoutWorktree: a write run that failed before its worktree existed has
+// nothing to remove, and clean says so instead of reporting a removal.
+func TestCleanRunWithoutWorktree(t *testing.T) {
+	res := &run.Record{ID: "x", Mode: types.ModeWrite, Repo: newRepo(t)}
+	if err := Clean(res, false); err != nil {
+		t.Fatal(err)
+	}
+	if res.Cleaned != "nothing" {
+		t.Errorf("cleaned %q", res.Cleaned)
+	}
+}

@@ -483,3 +483,20 @@ func TestCommandMasksSockets(t *testing.T) {
 		t.Errorf("%d socket masks, want 1: %q", n, argv)
 	}
 }
+
+// TestCommandMissingRunDir: with no runtime dir (no XDG_RUNTIME_DIR and no
+// /run/user/<uid>: cron, su), no tmpfs is asked for, since a tmpfs on a missing path
+// fails bwrap under the read-only root.
+func TestCommandMissingRunDir(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	missing := filepath.Join(t.TempDir(), "no-run-dir")
+	t.Setenv("XDG_RUNTIME_DIR", missing)
+	argv, _, cleanup, err := Command(t.TempDir(), nil, adapter.Needs{Bus: true}, []string{"vibe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if slices.Contains(argv, missing) {
+		t.Errorf("argv names the missing run dir: %q", argv)
+	}
+}

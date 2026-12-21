@@ -22,7 +22,8 @@ func init() { fakeCLIs["vibe"] = func() int { return fakeVibe(os.Args[1:]) } }
 // one of its limits. BATON_FAKE_STDERR fails the run at once with that text on stderr
 // (and exit 1), as a real CLI's account limit would print. BATON_FAKE_HANG names a file:
 // in write mode the fake writes half its work, creates that file and then hangs until
-// it is killed.
+// it is killed. BATON_FAKE_TRANSIENT_HANG prints the keyring timeout to stderr and then
+// hangs, as a worker that both failed transiently and outlived its time limit.
 func fakeVibe(args []string) int {
 	var promptFile, workdir, outputDir string
 	for i := 0; i < len(args); i++ {
@@ -53,6 +54,11 @@ func fakeVibe(args []string) int {
 			f.WriteString("call\n")
 			f.Close()
 		}
+	}
+	if os.Getenv("BATON_FAKE_TRANSIENT_HANG") != "" {
+		fmt.Fprintln(os.Stderr, "Can't read your Mistral sign-in from the credential store (The OS keyring has not answered for OIDC credentials)")
+		time.Sleep(30 * time.Second)
+		return 1
 	}
 	if hang := os.Getenv("BATON_FAKE_HANG"); hang != "" {
 		if workdir != "" {

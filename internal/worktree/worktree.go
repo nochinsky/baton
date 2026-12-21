@@ -542,6 +542,14 @@ type Change struct {
 // which is append-only. Diffing base against that tree then shows everything in the
 // working tree that differs from base, committed since base included.
 func WorkingChange(repo, base string) (*Change, error) {
+	// base goes into git diff's argv as typed: refuse an option, and anything that
+	// is not a commit, before it gets there.
+	if strings.HasPrefix(base, "-") {
+		return nil, fmt.Errorf("--base %q is not a ref", base)
+	}
+	if _, err := gitOut(repo, "rev-parse", "--verify", "-q", base+"^{commit}"); err != nil {
+		return nil, fmt.Errorf("--base %q is not a commit in %s", base, repo)
+	}
 	tmp, err := os.MkdirTemp("", "baton-review-index-")
 	if err != nil {
 		return nil, err
@@ -627,7 +635,12 @@ func Clean(res *run.Record, keepBranch bool) error {
 		}
 	}
 	runGit(repo, "worktree", "prune")
-	if !keepBranch {
+	if res.Worktree == "" && res.Branch == "" {
+		// A run that failed before its worktree existed: there is nothing to remove.
+		res.Cleaned = "nothing"
+		return nil
+	}
+	if !keepBranch && res.Branch != "" {
 		if _, err := gitOut(repo, "branch", "-q", "-D", res.Branch); err != nil {
 			// Deleting a branch that is already gone fails; that is only an error when
 			// the branch still exists.

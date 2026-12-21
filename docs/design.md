@@ -111,6 +111,8 @@ Known gaps:
   libvirt, LXD, Incus) are masked, but another socket outside them, an abstract one, or a
   daemon on a local TCP port stays reachable: the network is not unshared, since workers
   need it.
+- The review secret filter keeps secret-looking files out of the prompt only: the reviewer
+  can still read them in the repo (the filesystem is readable), and the prompt asks it not to.
 
 **Worktree.** A write run starts from HEAD plus the current uncommitted changes (or from
 `--base REF`). The worker never commits; baton commits its edits to the branch

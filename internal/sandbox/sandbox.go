@@ -121,7 +121,12 @@ func Command(workdir string, rw []string, needs adapter.Needs, argv []string) (f
 		"--ro-bind", "/", "/",
 		"--dev", "/dev",
 		"--proc", "/proc",
-		"--tmpfs", runDir,
+	}
+	// The user's runtime dir (sockets: the bus, the keyring, agents) is hidden whole. A
+	// missing one has nothing to hide, and a tmpfs on a missing path fails bwrap under
+	// the read-only root (no XDG_RUNTIME_DIR and no /run/user/<uid>: cron, su, sudo).
+	if info, err := os.Stat(runDir); err == nil && info.IsDir() {
+		full = append(full, "--tmpfs", runDir)
 	}
 	// The session bus only when the adapter asked for it and the socket exists: the bus
 	// reaches the unlocked keyring, and binding a missing socket fails bwrap.

@@ -22,6 +22,8 @@ you are), send questions about the code (where or how something is done, what ca
 map of a flow) to a cheaper worker with `baton explore`, and changes that are more typing
 than thinking with `baton write`; check what comes back instead of redoing it. On a cheap or
 free plan, do the same for large work. Work on your own part while the workers run.
+A request that already says what to change and how to check it is a task half written:
+pass it on with the checks rather than judging the task text too long to write.
 
 ## Your workers
 
@@ -120,9 +122,10 @@ A reviewer's verdict (ship, fix first, rethink) is another opinion to check, not
 Before you tell the user a code change you made yourself is done, have another vendor look
 at it: `baton review --changes --task NOTE.md` in the repo, where NOTE.md says in two or
 three lines what the change is for. It reviews the files as they are now against the last
-commit, new files included (`--base REF` to include commits too). Check each finding against the code: fix the ones that hold, and
-tell the user in one line why you rejected the others. Skip it for trivial edits and for
-changes that only apply a worker's run you already reviewed.
+commit, new files included (`--base REF` to include commits too). Check each finding against
+the code: fix the ones that hold, and tell the user in one line why you rejected the others.
+Skip it only for a few lines in one place and for changes that only apply a worker's run you
+already reviewed; a mechanical change across many files still gets it.
 
 ## When something fails
 

@@ -146,6 +146,10 @@ func cmdClean(args []string) error {
 	if err := run.Save(res); err != nil {
 		return err
 	}
+	if res.Cleaned == "nothing" {
+		fmt.Printf("Nothing to remove for %s: it never got a worktree.\n", res.ID)
+		return nil
+	}
 	fmt.Printf("Removed %s of %s.\n", res.Cleaned, res.ID)
 	return nil
 }
