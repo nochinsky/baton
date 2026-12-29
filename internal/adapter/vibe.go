@@ -93,6 +93,7 @@ func (vibe) Sandbox(r Run) (Needs, error) {
 		return Needs{}, err
 	}
 	return Needs{
+		RO:  []string{filepath.Join(home, ".vibe")},
 		RW:  []string{dir},
 		Env: map[string]string{"VIBE_SESSION_LOGGING__ENABLED": "false"},
 		Bus: true,

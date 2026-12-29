@@ -49,6 +49,7 @@ type Mount struct {
 
 // Needs is what a CLI needs inside the sandbox for one run.
 type Needs struct {
+	RO     []string          // host paths readable even where the sandbox hides their parent (the CLI's own config); missing ones skipped
 	RW     []string          // host paths (files or dirs) bound writable at the same path; missing ones skipped; never masked by the hidden lists
 	Mounts []Mount           // host paths bound at another path; missing sources skipped
 	Env    map[string]string // environment to set (overrides the sandbox's own TMPDIR, XDG_CACHE_HOME, ...)

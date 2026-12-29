@@ -22,8 +22,9 @@ type Worker struct {
 	Thinking string   `toml:"thinking"`
 	Tier     string   `toml:"tier"`
 	Parallel int      `toml:"parallel"`
-	Command  string   `toml:"command"` // optional path to the CLI binary; default the adapter's name on PATH
-	Args     []string `toml:"args"`    // extra arguments for the CLI, placed where the adapter documents
+	Command  string   `toml:"command"`  // optional path to the CLI binary; default the adapter's name on PATH
+	Args     []string `toml:"args"`     // extra arguments for the CLI, placed where the adapter documents
+	Readable []string `toml:"readable"` // hidden paths this worker may read ("~/" is the home directory), e.g. a toolchain
 }
 
 // Config is baton's configuration.
@@ -136,6 +137,21 @@ func (c *Config) validate() error {
 		}
 		if w.Parallel < 1 {
 			return fmt.Errorf("worker %q: parallel must be at least 1", w.Name)
+		}
+	}
+	for i := range c.Workers {
+		for j, p := range c.Workers[i].Readable {
+			if rest, ok := strings.CutPrefix(p, "~/"); ok {
+				home, err := os.UserHomeDir()
+				if err != nil {
+					return err
+				}
+				p = filepath.Join(home, rest)
+			}
+			if !filepath.IsAbs(p) {
+				return fmt.Errorf("worker %q: readable %q must start with / or ~/", c.Workers[i].Name, p)
+			}
+			c.Workers[i].Readable[j] = filepath.Clean(p)
 		}
 	}
 	if c.Lead != "" && !seen[c.Lead] {

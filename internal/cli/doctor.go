@@ -67,6 +67,9 @@ func cmdDoctor(args []string) error {
 			line(true, fmt.Sprintf("%s: %s", tool, path))
 		}
 	}
+	if _, err := exec.LookPath("xdg-dbus-proxy"); err != nil {
+		line(true, "note xdg-dbus-proxy: not found; a worker whose CLI keeps its sign-in in the keyring (Vibe, Antigravity) can't run without it")
+	}
 	if cfgerr == nil {
 		for _, w := range cfg.Workers {
 			doctorWorker(line, w)

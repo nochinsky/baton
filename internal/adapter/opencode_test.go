@@ -81,8 +81,8 @@ func TestOpencodeSandboxXDG(t *testing.T) {
 	if !reflect.DeepEqual(needs.RW, []string{filepath.Join(data, "opencode")}) {
 		t.Errorf("rw: %v", needs.RW)
 	}
-	if info, err := os.Stat(filepath.Join(state, "opencode")); err != nil || !info.IsDir() {
-		t.Errorf("state dir not created: %v", err)
+	if got := needs.Env["XDG_STATE_HOME"]; got != filepath.Join(out, "state") {
+		t.Errorf("XDG_STATE_HOME %q is not the run's own", got)
 	}
 	if info, err := os.Stat(filepath.Join(cfgHome, "opencode")); err != nil || !info.IsDir() {
 		t.Errorf("config dir not created: %v", err)
@@ -112,8 +112,11 @@ func TestOpencodeSandboxNeeds(t *testing.T) {
 	if !reflect.DeepEqual(needs.RW, []string{dataDir}) {
 		t.Errorf("rw: %v", needs.RW)
 	}
-	// the state dir opencode creates at start exists, and is not writable
-	if info, err := os.Stat(filepath.Join(home, ".local", "state", "opencode")); err != nil || !info.IsDir() {
+	// the state dir is the run's own: the user's holds their background service's password
+	if got := needs.Env["XDG_STATE_HOME"]; got != filepath.Join(out, "state") {
+		t.Errorf("XDG_STATE_HOME %q is not the run's own", got)
+	}
+	if info, err := os.Stat(filepath.Join(out, "state")); err != nil || !info.IsDir() {
 		t.Errorf("state dir not created: %v", err)
 	}
 	// the cache lives under the run's output dir, not in the user's real cache

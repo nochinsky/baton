@@ -25,7 +25,15 @@ func containsSubslice(argv []string, sub ...string) bool {
 	return false
 }
 
+// fakeBusProxy stands in for xdg-dbus-proxy, which a test machine may not have.
+func fakeBusProxy(t *testing.T) {
+	old := busProxy
+	busProxy = func(string) (string, func(), error) { return "/proxy/bus", func() {}, nil }
+	t.Cleanup(func() { busProxy = old })
+}
+
 func TestCommand(t *testing.T) {
+	fakeBusProxy(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	runDir := t.TempDir()
@@ -76,7 +84,7 @@ func TestCommand(t *testing.T) {
 	}
 	defer cleanup()
 
-	// the bwrap structure, as vibe-readonly built it
+	// the bwrap structure
 	if argv[0] != "bwrap" {
 		t.Errorf("argv[0] %q", argv[0])
 	}
@@ -85,7 +93,7 @@ func TestCommand(t *testing.T) {
 		{"--dev", "/dev"},
 		{"--proc", "/proc"},
 		{"--tmpfs", runDir},
-		{"--bind", busSock, busSock},
+		{"--bind", "/proxy/bus", busSock},
 		{"--chdir", workdir},
 		{"--die-with-parent", "--", "vibe", "--prompt-file", "p"},
 	} {
@@ -216,6 +224,8 @@ func TestDropped(t *testing.T) {
 		"github_token":                  true,
 		"MYTOKENIZING":                  true,
 		"DOCKER_HOST":                   true,
+		"TMUX":                          true,
+		"TMUX_PANE":                     true,
 		"CONTAINER_HOST":                true,
 		"XDG_SESSION_TYPE":              false,
 		"VIBE_SESSION_LOGGING__ENABLED": false,
@@ -230,6 +240,7 @@ func TestDropped(t *testing.T) {
 // for it AND the socket exists; the run dir is a tmpfs either way (binding a missing
 // socket would fail bwrap on a bus-less machine).
 func TestCommandBus(t *testing.T) {
+	fakeBusProxy(t)
 	t.Setenv("HOME", t.TempDir())
 	workdir := t.TempDir()
 	for _, tc := range []struct {
@@ -264,7 +275,10 @@ func TestCommandBus(t *testing.T) {
 			if !containsSubslice(argv, "--tmpfs", runDir) {
 				t.Errorf("no tmpfs of the run dir: %q", argv)
 			}
-			if got := containsSubslice(argv, "--bind", busSock, busSock); got != tc.want {
+			if containsSubslice(argv, "--bind", busSock, busSock) {
+				t.Errorf("the unfiltered bus is bound: %q", argv)
+			}
+			if got := containsSubslice(argv, "--bind", "/proxy/bus", busSock); got != tc.want {
 				t.Errorf("bus bind present = %v, want %v: %q", got, tc.want, argv)
 			}
 			var busEnv []string
@@ -390,12 +404,7 @@ func TestCommandMounts(t *testing.T) {
 // limit, the worker's children (a background job and a setsid'd one) must die with it,
 // even when the worker itself ignores SIGTERM.
 func TestCommandKillsWholeTree(t *testing.T) {
-	if _, err := exec.LookPath("bwrap"); err != nil {
-		t.Skip("bwrap not installed")
-	}
-	if err := exec.Command("bwrap", "--ro-bind", "/", "/", "--unshare-pid", "--", "true").Run(); err != nil {
-		t.Skipf("bwrap can't run here: %v", err)
-	}
+	needBwrap(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	// a sleep length no other process uses, to find the survivors by

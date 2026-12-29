@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -192,5 +193,33 @@ func TestLeadWorker(t *testing.T) {
 	}
 	if w := cfg.LeadWorker(); w.Name != "a" {
 		t.Errorf("LeadWorker default: %+v", w)
+	}
+}
+
+// TestReadable: a worker's readable paths are absolute or start at the home directory.
+func TestReadable(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", home)
+	load := func(paths string) (Config, error) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, "baton"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		text := "[[worker]]\nname = \"w\"\ncli = \"vibe\"\nreadable = " + paths + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "baton", "config.toml"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return Load()
+	}
+	cfg, err := load(`["~/.oddtool", "/srv/tools/"]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cfg.Workers[0].Readable, []string{filepath.Join(home, ".oddtool"), "/srv/tools"}; !slices.Equal(got, want) {
+		t.Errorf("readable %q, want %q", got, want)
+	}
+	if _, err := load(`["tools"]`); err == nil {
+		t.Error("a relative path was accepted")
 	}
 }

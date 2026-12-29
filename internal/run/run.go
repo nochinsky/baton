@@ -45,6 +45,7 @@ type Record struct {
 	Linked   []string       `json:"linked,omitempty"`
 	Files    []string       `json:"files,omitempty"`
 	Diffstat string         `json:"diffstat,omitempty"`
+	Ignored  []string       `json:"ignored,omitempty"` // write: gitignored paths in the worktree, which the diff can't show
 	Usage    *adapter.Usage `json:"usage,omitempty"`
 	Error    string         `json:"error,omitempty"`
 	Spent    string         `json:"spent,omitempty"`  // types.SpentQuota | types.SpentRate: the worker's account was spent

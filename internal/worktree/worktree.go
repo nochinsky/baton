@@ -185,6 +185,25 @@ func Toplevel(dir string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// ReadPaths are the paths git and the build need to work in dir, which may be a
+// subdirectory or a linked worktree: the top level, the repository's git directory and
+// the main checkout, where linked dependency directories point. None outside a repo.
+func ReadPaths(dir string) []string {
+	top, err := Toplevel(dir)
+	if err != nil {
+		return nil
+	}
+	out, err := gitOut(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return []string{top}
+	}
+	common := strings.TrimSpace(string(out))
+	if filepath.Base(common) == ".git" {
+		return []string{top, common, filepath.Dir(common)}
+	}
+	return []string{top, common}
+}
+
 // HasCommits reports whether the repo has a HEAD commit.
 func HasCommits(repo string) bool {
 	return strings.TrimSpace(string(runGit(repo, "rev-parse", "--verify", "-q", "HEAD").out)) != ""
@@ -439,6 +458,38 @@ func CommitEdits(res *run.Record, worker string) error {
 		diffstat = "no changes"
 	}
 	res.Diffstat = diffstat
+	return recordIgnored(res)
+}
+
+// recordIgnored deletes the leftovers and lists in res.Ignored what else is in the
+// worktree but not in the commit, because the repo ignores it. The diff can't show
+// those files, and a check run in the worktree can execute them: a stale .pyc beats its
+// source, and a worker can put a node_modules of its own in the linked one's place.
+func recordIgnored(res *run.Record) error {
+	clean := []string{"clean", "-ffdxq", "--"}
+	for _, l := range leftovers {
+		clean = append(clean, ":(glob)**/"+l)
+	}
+	if _, err := gitOut(res.Worktree, clean...); err != nil {
+		return err
+	}
+	out, err := gitOut(res.Worktree, "status", "--porcelain", "-z", "--ignored", "--no-renames")
+	if err != nil {
+		return err
+	}
+	res.Ignored = nil
+	for _, e := range strings.Split(string(out), "\x00") {
+		if len(e) < 4 {
+			continue
+		}
+		name := strings.TrimSuffix(e[3:], "/") // "!! path/" ignored, "?? path" untracked
+		if slices.Contains(res.Linked, name) {
+			if to, err := os.Readlink(filepath.Join(res.Worktree, name)); err == nil && to == filepath.Join(res.Repo, name) {
+				continue // still baton's own link
+			}
+		}
+		res.Ignored = append(res.Ignored, e[3:])
+	}
 	return nil
 }
 

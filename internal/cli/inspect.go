@@ -79,8 +79,13 @@ func cmdDiff(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, err = os.Stdout.Write(out)
-	return err
+	if _, err = os.Stdout.Write(out); err != nil {
+		return err
+	}
+	if note := ignoredNote(res); note != "" {
+		fmt.Fprintln(os.Stderr, "baton: "+note) // not on stdout, where the diff may be piped
+	}
+	return nil
 }
 
 // cmdApply applies a write run's diff to the main working copy, unstaged.

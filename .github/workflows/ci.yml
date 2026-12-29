@@ -19,10 +19,18 @@ jobs:
       - name: Formatted
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
-      # No worker CLI and no bubblewrap on the runner: the tests use fake workers, and
-      # the one test that needs real bubblewrap skips itself.
+      # No worker CLI on the runner: the tests use fake workers. The sandbox tests use real
+      # bubblewrap, which Ubuntu's AppArmor rule against unprivileged user namespaces stops.
+      - name: Bubblewrap
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q bubblewrap xdg-dbus-proxy dbus-daemon dbus-bin
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Unit tests
         run: go test -race ./...
+        env:
+          BATON_REQUIRE_BWRAP: "1"
+          # The race detector sleeps a second at exit, and every fake worker is a process.
+          GORACE: atexit_sleep_ms=0
       - name: Build and run the command
         run: |
           CGO_ENABLED=0 go build -trimpath -o baton .
