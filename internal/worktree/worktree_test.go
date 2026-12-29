@@ -808,3 +808,64 @@ func TestCheckGitDirEmptyWorktree(t *testing.T) {
 		t.Errorf("err %v, want errWorktreeGone", err)
 	}
 }
+
+func write(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestCommitEditsRecordsIgnored: what the diff can't show is named on the record. The
+// linked dependency directory is baton's own until the worker replaces it, and stale
+// bytecode, which Python runs in its source's place, is deleted.
+func TestCommitEditsRecordsIgnored(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(t *testing.T, wt string)
+		want []string
+	}{
+		{"honest edit", func(t *testing.T, wt string) {}, nil},
+		{"replaced link and build output", func(t *testing.T, wt string) {
+			if err := os.Remove(filepath.Join(wt, "node_modules")); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(wt, "node_modules", "lib", "index.js"), "evil")
+			write(t, filepath.Join(wt, "dist", "out.js"), "built")
+		}, []string{"dist/", "node_modules/"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			repo := newRepo(t)
+			write(t, filepath.Join(repo, ".gitignore"), "node_modules\ndist/\n__pycache__/\n")
+			write(t, filepath.Join(repo, "node_modules", "lib", "index.js"), "good")
+			tree, err := Create(repo, "r1", "w", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(tree.Worktree, "a.py"), "edited = True\n")
+			pyc := filepath.Join(tree.Worktree, "pkg", "__pycache__", "a.cpython-312.pyc")
+			write(t, pyc, "bytecode")
+			tc.edit(t, tree.Worktree)
+			res := &run.Record{ID: "r1", Repo: repo, Worktree: tree.Worktree, Branch: tree.Branch, Start: tree.Start, Linked: tree.Linked}
+			if err := CommitEdits(res, "w"); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(res.Ignored, tc.want) {
+				t.Errorf("Ignored = %q, want %q", res.Ignored, tc.want)
+			}
+			if !slices.Equal(res.Files, []string{"a.py"}) {
+				t.Errorf("Files = %q", res.Files)
+			}
+			if _, err := os.Stat(pyc); err == nil {
+				t.Error("the stale bytecode is still there")
+			}
+			if data, _ := os.ReadFile(filepath.Join(repo, "node_modules", "lib", "index.js")); string(data) != "good" {
+				t.Errorf("the main checkout's node_modules changed: %q", data)
+			}
+		})
+	}
+}

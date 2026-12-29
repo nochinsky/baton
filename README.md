@@ -32,6 +32,7 @@ baton list / show ID / workers / doctor
 ## Install
 
 Linux only. Needs `git` and `bwrap` (bubblewrap), plus the agent CLIs you use, each signed in.
+Vibe and Antigravity keep their sign-in in the keyring and also need `xdg-dbus-proxy`.
 
 ```sh
 go install github.com/nochinsky/baton@latest
@@ -92,6 +93,20 @@ Two workers can share a CLI with different models: a CLI pointed at a local mode
 baton runs each CLI signed in its own way (its token file or the OS keyring) and never
 touches its credentials beyond letting the CLI refresh its own token. `baton doctor` checks
 that the config loads and each worker's CLI starts.
+
+## What the sandbox does and doesn't stop
+
+A worker can write only its own worktree and run directory. It gets an empty `/tmp`, and of
+the hidden files in your home directory it sees only toolchains and its own CLI's config; add
+others with `readable = ["~/.some-toolchain"]` on the worker. It still can:
+
+- read the rest of your home directory, other projects' `.env` files included;
+- use the network, so whatever it can read, it can send;
+- reach an X11 server that listens on an abstract socket and accepts your user.
+
+[docs/design.md](docs/design.md) has the full list of known gaps. The checks you or your lead
+run in a worktree are **not** sandboxed: read the diff, and what baton says is not in the diff,
+first.
 
 ## License
 

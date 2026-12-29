@@ -99,6 +99,7 @@ func (agy) Sandbox(r Run) (Needs, error) {
 		return Needs{}, err
 	}
 	return Needs{
+		RO:     []string{filepath.Join(home, ".gemini")},
 		Mounts: []Mount{{Src: bin, Dst: dst, RW: true}},
 		Bus:    true,
 	}, nil

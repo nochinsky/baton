@@ -215,6 +215,8 @@ func runWorker(req runRequest) (string, error) {
 		if err != nil {
 			return result, err
 		}
+		// The run's own directory (the prompt), the repository and what the user named.
+		needs.RO = slices.Concat(needs.RO, []string{d}, req.addDirs, req.worker.Readable, worktree.ReadPaths(req.workdir))
 		rw := append(slices.Clone(req.rw), exportDir)
 		full, env, cleanup, err := sandboxCommand(req.workdir, rw, needs, append([]string{command}, argv...))
 		if err != nil {
@@ -810,10 +812,22 @@ func commitWrite(res *run.Record, worker string) error {
 	return run.Save(res)
 }
 
+// ignoredNote warns about the paths in a write run's worktree that its diff can't show;
+// "" when there are none.
+func ignoredNote(res *run.Record) string {
+	if len(res.Ignored) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Not in the diff: %s in %s (gitignored). Checks you run there can execute them outside the sandbox: look at them or delete them first.", strings.Join(res.Ignored, ", "), res.Worktree)
+}
+
 // presentWrite prints a committed write round's result, then runs the optional review
 // and prints the Next line (last).
 func presentWrite(cfg config.Config, res *run.Record, report string, review bool, by string) error {
 	printResult(res, report)
+	if note := ignoredNote(res); note != "" {
+		fmt.Println("\n" + note)
+	}
 	if review {
 		if res.Commit == res.Start {
 			fmt.Println("\nThe write produced no changes; skipping the review.")

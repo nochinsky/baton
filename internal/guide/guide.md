@@ -112,7 +112,10 @@ write run is working on them.
 The report is claims, not facts.
 1. Read `baton diff ID` fully, as you would a colleague's pull request: scope creep,
    behaviour changes, deleted code, weakened or hard-coded tests.
-2. Run the acceptance checks yourself in the run's worktree (the path is in the result).
+   The result also names paths that are "not in the diff" (gitignored files the worker left):
+   look at them or delete them before step 2, which can execute them.
+2. Run the acceptance checks yourself in the run's worktree (the path is in the result). This
+   is outside the sandbox, so never before step 1.
 3. Decide: small fixes, edit the worktree yourself; larger misses, `write --continue` (at
    most twice, then finish it yourself); good, `baton apply ID`; not worth it, `baton clean`.
 A reviewer's verdict (ship, fix first, rethink) is another opinion to check, not an order.

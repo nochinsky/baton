@@ -68,7 +68,7 @@ For each worker, a tiny real task:
 
 ```sh
 printf '# Ping\n\nReply with the word OK.\n' > /tmp/ping.md
-baton explore --to NAME --task /tmp/ping.md --dir /tmp
+baton explore --to NAME --task /tmp/ping.md --dir "$(mktemp -d)"
 ```
 
 `status: done` and a report saying OK means it works. Otherwise read the error:
@@ -79,6 +79,8 @@ baton explore --to NAME --task /tmp/ping.md --dir /tmp
 | keyring has not answered / timeout | transient; retry once |
 | model not found / unavailable | check the model name with the CLI's own model list |
 | command not found | the CLI isn't installed or not on PATH |
+| needs xdg-dbus-proxy | the user installs that package (Vibe and Antigravity sign in through the keyring) |
+| a file in the home directory not found that is there | the sandbox hides it: add it to the worker's `readable = ["~/.some-dir"]` if it holds no secrets |
 | quota / rate limit / 429 | the account is spent for now: keep the worker, say so |
 
 Remove a worker that can't be made to work, and tell the user why.

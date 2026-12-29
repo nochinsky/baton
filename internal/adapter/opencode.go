@@ -84,10 +84,11 @@ func (opencode) Sandbox(r Run) (Needs, error) {
 	}
 	// opencode creates its state and config dirs at start and exits when it cannot (the
 	// sandbox is read-only there), so they are created here; they stay read-only.
-	for _, d := range []string{
+	ownDirs := []string{
 		filepath.Join(xdgDir("XDG_STATE_HOME", home, ".local/state"), "opencode"),
 		filepath.Join(xdgDir("XDG_CONFIG_HOME", home, ".config"), "opencode"),
-	} {
+	}
+	for _, d := range ownDirs {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return Needs{}, err
 		}
@@ -96,7 +97,7 @@ func (opencode) Sandbox(r Run) (Needs, error) {
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return Needs{}, err
 	}
-	needs := Needs{RW: []string{dataDir}, Env: map[string]string{"XDG_CACHE_HOME": cacheDir}}
+	needs := Needs{RO: append(ownDirs, filepath.Join(home, ".opencode")), RW: []string{dataDir}, Env: map[string]string{"XDG_CACHE_HOME": cacheDir}}
 	userCache := filepath.Join(xdgDir("XDG_CACHE_HOME", home, ".cache"), "opencode")
 	if _, err := os.Stat(userCache); err == nil {
 		needs.Mounts = append(needs.Mounts, Mount{Src: userCache, Dst: filepath.Join(cacheDir, "opencode")})

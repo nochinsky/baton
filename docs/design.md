@@ -57,6 +57,7 @@ cli = "vibe"                  # adapter: vibe, claude, codex, opencode, agy
 model = "mistral-5-0-flash"   # optional: the CLI's own default otherwise
 thinking = "max"              # optional
 args = []                     # optional extra arguments for the CLI (e.g. ["-p", "local"])
+readable = []                 # optional hidden paths the worker may read (e.g. ["~/.some-toolchain"])
 tier = "cheap"                # free | cheap | scarce: the order routing tries them in
 parallel = 3                  # runs at once, across every lead on the machine
 ```
@@ -80,9 +81,13 @@ interactively with extra instructions (Claude Code: `--append-system-prompt`; th
 have their own way). Adding an agent to baton means adding one adapter file.
 
 **Sandbox.** Every worker run is inside bubblewrap. The filesystem is read-only except the
-run's own directory, a write run's worktree, and the few files the CLI must write. SSH and GPG
-keys, other tools' credentials and browser profiles are hidden. A worker's own config stays
-read-only, so it can't plant hooks or MCP servers that would run outside the sandbox later.
+run's own directory, a write run's worktree, and the few files the CLI must write. The home
+directory's dot-entries (and `snap`) are hidden unless they are on a list of toolchains, the
+running CLI's own config, or the worker's `readable` paths, so a program baton has never heard
+of keeps its secrets. `/tmp` and `/var/tmp` are empty private ones: the host's hold sockets
+that lead out (tmux takes keystrokes, ssh-agent signs). Sockets open elsewhere outside `/run`
+when the run starts are masked. A worker's own config stays read-only, so it can't plant hooks
+or MCP servers that would run outside the sandbox later.
 Environment variables that look like secrets are dropped: workers sign in the way the CLI
 does by itself (a token file, the keyring), never through keys baton passes on.
 
@@ -91,26 +96,32 @@ on the host in that worktree after the run, so a worker must not be able to poin
 directory of its own, with hooks that would run outside the sandbox. Host-side git in a
 worktree also runs with hooks and fsmonitor turned off.
 
+A worker whose CLI signs in through the keyring gets the session bus through `xdg-dbus-proxy`,
+which passes only the keyring services: the bus itself would let it start programs outside the
+sandbox (systemd's user manager).
+
+The checks on a write run happen outside the sandbox, in a worktree the worker wrote. Files
+the repository ignores are not in the diff but a check can run them, so baton deletes stale
+bytecode and names the rest (`ignored` in the result), such as a `node_modules` the worker put
+in place of the linked one.
+
 No worker gets a display (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY` are dropped and
 `BROWSER=false`): a CLI that can't find its sign-in would otherwise open a browser on the
 user's desktop.
 
 Known gaps:
-- An adapter that needs the session bus (Vibe and Antigravity keep their sign-in in the
-  keyring) gets the whole bus, so that worker could ask the unlocked keyring for other secrets
-  too. Only adapters that declare it get the bus. A filtering proxy for the keyring is a
-  possible later fix.
-- Other agent CLIs' config directories (`~/.codex`, `~/.config/opencode`, `~/.vibe`, ...) are
-  readable by every worker, read-only: hiding all but the running CLI's own is a possible
-  later fix. Their tokens are not in the environment, but a CLI that keeps one in a plain file
-  under its config dir exposes it to the other workers.
+- A worker that signs in through the keyring (Vibe, Antigravity) could ask the unlocked
+  keyring for other secrets too. Only adapters that declare it get the keyring.
+- The home directory's visible entries are readable, other projects and their `.env` files
+  included, and the network is open.
 - A few CLIs need a data directory writable (opencode's `~/.local/share/opencode`, which
   also holds its sign-in); a worker of that CLI could change it.
-- A read-only bind does not stop `connect()` on a unix socket. `XDG_RUNTIME_DIR` is hidden
-  whole and the well-known container and VM daemon sockets (Docker, Podman, containerd,
-  libvirt, LXD, Incus) are masked, but another socket outside them, an abstract one, or a
-  daemon on a local TCP port stays reachable: the network is not unshared, since workers
-  need it.
+- A read-only bind does not stop `connect()` on a unix socket. `XDG_RUNTIME_DIR` and the temp
+  directories are hidden whole and the well-known container and VM daemon sockets (Docker,
+  Podman, containerd, libvirt, LXD, Incus) are masked, but another one in `/run`, one opened
+  after the run started, an abstract one (an X11 server's, where a client can type into other
+  windows) or a daemon on a local TCP port stays reachable: the network is not unshared,
+  since workers need it.
 - The review secret filter keeps secret-looking files out of the prompt only: the reviewer
   can still read them in the repo (the filesystem is readable), and the prompt asks it not to.
 

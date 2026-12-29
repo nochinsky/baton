@@ -94,6 +94,7 @@ func (claude) Sandbox(r Run) (Needs, error) {
 		return Needs{}, err
 	}
 	return Needs{
+		RO:  []string{filepath.Join(home, ".claude"), filepath.Join(home, ".claude.json")},
 		RW:  []string{filepath.Join(home, ".claude", ".credentials.json")},
 		Env: map[string]string{"MISTRAL_AUTOREVIEW": "0"},
 	}, nil
