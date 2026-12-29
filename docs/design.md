@@ -100,6 +100,10 @@ A worker whose CLI signs in through the keyring gets the session bus through `xd
 which passes only the keyring services: the bus itself would let it start programs outside the
 sandbox (systemd's user manager).
 
+opencode's background service runs commands outside the sandbox for whoever has its password,
+which it keeps in its state and config directories. An opencode run gets a state directory of
+its own and an empty copy of that settings file.
+
 The checks on a write run happen outside the sandbox, in a worktree the worker wrote. Files
 the repository ignores are not in the diff but a check can run them, so baton deletes stale
 bytecode and names the rest (`ignored` in the result), such as a `node_modules` the worker put

@@ -249,3 +249,55 @@ done; true`})
 		t.Errorf("a worker started a program outside the sandbox: %s", out)
 	}
 }
+
+// TestOpencodeServicePassword: an opencode worker sees its config but not the password of
+// the user's background opencode, which runs commands outside the sandbox.
+func TestOpencodeServicePassword(t *testing.T) {
+	needBwrap(t)
+	home, out := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} {
+		t.Setenv(k, "")
+	}
+	for file, text := range map[string]string{
+		".local/state/opencode/service.json": "secret-state",
+		".config/opencode/service.json":      "secret-config",
+		".config/opencode/opencode.json":     "own-config",
+	} {
+		path := filepath.Join(home, file)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, err := adapter.For("opencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	needs, err := a.Sandbox(adapter.Run{OutputDir: out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv, env, cleanup, err := Command(t.TempDir(), []string{out}, needs, []string{"sh", "-c",
+		`cat ~/.local/state/opencode/* ~/.config/opencode/*; mkdir "$XDG_STATE_HOME/locks" && echo locks-ok; true`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = env
+	got, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, got)
+	}
+	if strings.Contains(string(got), "secret-") {
+		t.Errorf("the worker read the service password: %s", got)
+	}
+	for _, want := range []string{"own-config", "locks-ok"} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("no %s: %s", want, got)
+		}
+	}
+}

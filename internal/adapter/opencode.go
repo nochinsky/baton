@@ -82,22 +82,36 @@ func (opencode) Sandbox(r Run) (Needs, error) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return Needs{}, err
 	}
-	// opencode creates its state and config dirs at start and exits when it cannot (the
-	// sandbox is read-only there), so they are created here; they stay read-only.
-	ownDirs := []string{
-		filepath.Join(xdgDir("XDG_STATE_HOME", home, ".local/state"), "opencode"),
-		filepath.Join(xdgDir("XDG_CONFIG_HOME", home, ".config"), "opencode"),
-	}
-	for _, d := range ownDirs {
+	// opencode creates its config dir at start and exits when it cannot (the sandbox is
+	// read-only there), so it is created here; it stays read-only.
+	configDir := filepath.Join(xdgDir("XDG_CONFIG_HOME", home, ".config"), "opencode")
+	// The state dir is the run's own: the user's holds service.json, the address and
+	// password of the user's background opencode, which runs commands outside the sandbox
+	// for whoever has them. opencode also keeps its locks there, so it must be writable.
+	cacheDir, stateDir := filepath.Join(r.OutputDir, "cache"), filepath.Join(r.OutputDir, "state")
+	for _, d := range []string{configDir, cacheDir, stateDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return Needs{}, err
 		}
 	}
-	cacheDir := filepath.Join(r.OutputDir, "cache")
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+	needs := Needs{
+		RO:  []string{configDir, filepath.Join(home, ".opencode")},
+		RW:  []string{dataDir},
+		Env: map[string]string{"XDG_CACHE_HOME": cacheDir, "XDG_STATE_HOME": stateDir},
+	}
+	// The service's settings can hold a password of the user's choosing: an empty one is
+	// mounted over them.
+	settings, err := filepath.Glob(filepath.Join(configDir, "service*.json"))
+	if err != nil {
 		return Needs{}, err
 	}
-	needs := Needs{RO: append(ownDirs, filepath.Join(home, ".opencode")), RW: []string{dataDir}, Env: map[string]string{"XDG_CACHE_HOME": cacheDir}}
+	for _, f := range settings {
+		empty := filepath.Join(r.OutputDir, "service.json")
+		if err := os.WriteFile(empty, []byte("{}\n"), 0o644); err != nil {
+			return Needs{}, err
+		}
+		needs.Mounts = append(needs.Mounts, Mount{Src: empty, Dst: f})
+	}
 	userCache := filepath.Join(xdgDir("XDG_CACHE_HOME", home, ".cache"), "opencode")
 	if _, err := os.Stat(userCache); err == nil {
 		needs.Mounts = append(needs.Mounts, Mount{Src: userCache, Dst: filepath.Join(cacheDir, "opencode")})
